@@ -1,0 +1,32 @@
+{{define "content"}}
+{{template "disk_header" (diskTab .Disk "weekly" 0)}}
+
+{{range .Weeks}}
+<section class="week-card" aria-label="week starting {{.WeekStart | unixToDate}}">
+	<div class="week-head">
+		<span class="week-date mono">{{.WeekStart | unixToDate}}</span>
+		{{if eq .WorstHealth 0}}<span class="badge fail health-badge">FAILED</span>{{else}}<span class="badge pass health-badge">PASSED</span>{{end}}
+	</div>
+	<div class="attr-grid">
+		{{range .Attrs}}
+		<div class="attr-item">
+			<span class="attr-item-name" title="{{.Name}}">{{.Name}}</span>
+			<span class="attr-item-val mono">
+				{{if .AvgValue}}
+					{{printf "%.1f" (derefFloat .AvgValue)}}{{if .MaxValue}} <span class="muted">(max {{formatInt .MaxValue}})</span>{{end}}
+				{{else if .MaxValue}}
+					<span class="{{if and (isCriticalAttr .Name) (gtZero .MaxValue)}}fail{{end}}">{{formatInt .MaxValue}}</span>
+				{{else if .LastValue}}
+					<span class="{{if and (isCriticalAttr .Name) (gtZero .LastValue)}}fail{{end}}">{{formatInt .LastValue}}</span>
+				{{else}}
+					<span class="na">&mdash;</span>
+				{{end}}
+			</span>
+		</div>
+		{{end}}
+	</div>
+</section>
+{{else}}
+<p class="muted">no weekly data yet</p>
+{{end}}
+{{end}}

@@ -1,0 +1,187 @@
+{{define "content"}}
+{{template "disk_header" (diskTab .Disk "overview" .PendingCount)}}
+
+{{if .Disk.InterfaceLinkDegraded}}
+<div class="temp-warning temp-yellow" role="status">
+	This drive is linked at {{.Disk.InterfaceSpeedCurrent}}, below its {{.Disk.InterfaceSpeedMax}} maximum — check the cable/backplane connection or controller port.
+</div>
+{{end}}
+
+{{if .Disk.LatestTempCelsius}}
+{{$class := .Disk.TempClass}}
+{{if ne $class "temp-normal"}}
+<div class="temp-warning {{$class}}" role="{{if eq $class "temp-red"}}alert{{else}}status{{end}}">
+	{{if eq $class "temp-red"}}
+	Red temperature level reached ({{.Disk.LatestTempCelsius}}&deg;C). It is recommended to use a hard disk cooling device (for example a fan or passive heatsink) if possible.
+	{{else}}
+	Yellow temperature level reached ({{.Disk.LatestTempCelsius}}&deg;C). Monitor the drive — approaching the red threshold.
+	{{end}}
+</div>
+{{end}}
+{{end}}
+
+{{if .Disk.LastSmartctlMessage}}
+<div class="temp-warning {{if eq .Disk.LastSmartctlSeverity "error"}}temp-red{{else}}temp-yellow{{end}}" role="{{if eq .Disk.LastSmartctlSeverity "error"}}alert{{else}}status{{end}}">
+	smartctl reported on the most recent collection pass: {{.Disk.LastSmartctlMessage}}
+</div>
+{{end}}
+
+{{if .Disk.SecurityFrozen}}
+<div class="temp-warning temp-yellow" role="status">
+	ATA Security is FROZEN on this drive ({{.Disk.SecurityState}}) — SECURITY SET PASSWORD/ERASE UNIT commands will be silently refused until the next power cycle.
+</div>
+{{end}}
+
+<h2>drive info</h2>
+<div class="drive-info-card">
+	<div class="spec-strip">
+		<div class="spec-item spec-id">
+			<span class="spec-label">model</span>
+			<span class="spec-val ellipsis" title="{{.Disk.Model}}">{{if .Disk.Model}}{{.Disk.Model}}{{else}}&mdash;{{end}}</span>
+		</div>
+		<div class="spec-item spec-id">
+			<span class="spec-label">serial</span>
+			<span class="spec-val ellipsis mono" title="{{.Disk.Serial}}">{{if .Disk.Serial}}{{.Disk.Serial}}{{else}}&mdash;{{end}}</span>
+		</div>
+		<div class="spec-item">
+			<span class="spec-label">firmware</span>
+			<span class="spec-val mono">{{if .Disk.FirmwareVersion}}{{.Disk.FirmwareVersion}}{{else}}&mdash;{{end}}</span>
+		</div>
+		<div class="spec-item">
+			<span class="spec-label">spec</span>
+			<span class="spec-val">{{if .Disk.HasReading}}{{.Disk.CapacityBytes | bytesToHuman}} &middot; {{.Disk.Protocol}} &middot; {{if .Disk.IsSSD}}SSD{{else}}HDD{{if .Disk.RotationRate}} {{.Disk.RotationRate}} RPM{{end}}{{end}}{{if .Disk.FormFactor}} &middot; {{shortFormFactor .Disk.FormFactor}}{{end}}{{else}}&mdash;{{end}}</span>
+		</div>
+		<div class="spec-item">
+			<span class="spec-label">link</span>
+			<span class="spec-val">{{if not .Disk.InterfaceSpeedCurrent}}&mdash;{{else if .Disk.InterfaceLinkDegraded}}<span class="temp-yellow">{{.Disk.InterfaceSpeedCurrent}} / {{.Disk.InterfaceSpeedMax}}</span>{{else}}{{.Disk.InterfaceSpeedCurrent}}{{end}}</span>
+		</div>
+	</div>
+	{{if or .Disk.SCTErcReadDeciseconds.Valid .Disk.SCTErcWriteDeciseconds.Valid .SCTTemp}}
+	<div class="drive-info-extra">
+		{{if or .Disk.SCTErcReadDeciseconds.Valid .Disk.SCTErcWriteDeciseconds.Valid}}
+		<div class="drive-info-row">
+			<div class="drive-info-row-head">
+				<span class="drive-info-row-label">Error Recovery Control</span>
+			</div>
+			<div class="sct-metrics mono">
+				<span class="sct-metric"><span class="sct-k">read</span> <span class="sct-v">{{if .Disk.SCTErcReadDeciseconds.Valid}}{{.Disk.SCTErcReadDeciseconds.Int64}} ds{{else}}unsupported/disabled{{end}}</span></span>
+				<span class="sct-sep" aria-hidden="true">&vert;</span>
+				<span class="sct-metric"><span class="sct-k">write</span> <span class="sct-v">{{if .Disk.SCTErcWriteDeciseconds.Valid}}{{.Disk.SCTErcWriteDeciseconds.Int64}} ds{{else}}unsupported/disabled{{end}}</span></span>
+			</div>
+		</div>
+		{{end}}
+		{{if .SCTTemp}}
+		<div class="drive-info-row">
+			<div class="drive-info-row-head">
+				<span class="drive-info-row-label">SCT temp history</span>
+				<span class="drive-info-row-sub">Drive-internal log &middot; finer-grained than hourly polling</span>
+			</div>
+			<div class="sct-metrics mono">
+				<span class="sct-metric"><span class="sct-k">min</span> <span class="sct-v">{{.SCTTemp.MinCelsius}}&deg;C</span></span>
+				<span class="sct-sep" aria-hidden="true">&vert;</span>
+				<span class="sct-metric"><span class="sct-k">avg</span> <span class="sct-v">{{.SCTTemp.AvgCelsius}}&deg;C</span></span>
+				<span class="sct-sep" aria-hidden="true">&vert;</span>
+				<span class="sct-metric"><span class="sct-k">max</span> <span class="sct-v">{{.SCTTemp.MaxCelsius}}&deg;C</span></span>
+			</div>
+		</div>
+		{{end}}
+	</div>
+	{{end}}
+</div>
+
+<dl class="kpi-row">
+	<div class="kpi">
+		<dt class="kpi-label">Overall Health</dt>
+		<dd class="kpi-val {{.KPIs.HealthClass}}">{{.KPIs.HealthLabel}}</dd>
+		<dd class="kpi-sub">{{.KPIs.HealthSub}}</dd>
+	</div>
+	<div class="kpi">
+		<dt class="kpi-label">Power-On Hours</dt>
+		<dd class="kpi-val">{{formatIntVal .KPIs.PowerOnHours}}</dd>
+		<dd class="kpi-sub">&asymp; {{printf "%.1f" .KPIs.PowerOnYears}} years</dd>
+	</div>
+	<div class="kpi">
+		<dt class="kpi-label">Temperature</dt>
+		{{if .KPIs.TempC}}
+		<dd class="kpi-val {{.KPIs.TempClass}}">{{.KPIs.TempC}}&deg;C</dd>
+		<dd class="kpi-sub">{{.KPIs.TempLabel}}</dd>
+		{{else}}
+		<dd class="kpi-val na">&mdash;<span class="sr-only"> no reading</span></dd>
+		<dd class="kpi-sub">no reading yet</dd>
+		{{end}}
+	</div>
+	<div class="kpi">
+		<dt class="kpi-label">{{if .KPIs.FourthLabel}}{{.KPIs.FourthLabel}}{{else}}not applicable{{end}}</dt>
+		{{if .KPIs.FourthLabel}}
+		<dd class="kpi-val {{.KPIs.FourthClass}}">{{.KPIs.FourthValue}}</dd>
+		<dd class="kpi-sub">{{.KPIs.FourthSub}}</dd>
+		{{else}}
+		<dd class="kpi-val na">&mdash;<span class="sr-only"> no data</span></dd>
+		<dd class="kpi-sub">no data yet</dd>
+		{{end}}
+	</div>
+</dl>
+
+<h2>SMART attributes</h2>
+<p class="legend">
+	<span class="legend-item"><span class="lbox lb-ok" aria-hidden="true"></span>Healthy</span>
+	<span class="legend-item"><span class="lbox lb-warn" aria-hidden="true"></span>Approaching threshold &mdash; monitor</span>
+	<span class="legend-item"><span class="lbox lb-bad" aria-hidden="true"></span>Failed / critical</span>
+</p>
+<div class="table-wrap stack" tabindex="0" role="region" aria-label="SMART attributes table">
+<table role="table" class="attr-table">
+<caption class="sr-only">SMART attributes</caption>
+<tr role="row"><th role="columnheader" scope="col">attribute</th><th role="columnheader" scope="col">raw value</th><th role="columnheader" scope="col">normalized</th><th role="columnheader" scope="col">worst</th><th role="columnheader" scope="col">threshold</th><th role="columnheader" scope="col">status</th></tr>
+{{range .Attributes}}
+{{$status := .StatusClass}}
+<tr role="row" class="row-{{$status}}">
+	<td role="cell" class="card-head full" data-label="attribute"><span class="attr-id mono">{{if .IsATA}}{{printf "%02X" .AttrID}}{{else}}{{.AttrID}}{{end}}</span>{{.Name}}</td>
+	<td role="cell" class="mono" data-label="raw value">{{formatIntVal .Value}}</td>
+	<td role="cell" data-label="normalized">
+		{{if .Normalized.Valid}}
+		<div class="norm-bar-wrap">
+			<div class="norm-bar" aria-hidden="true"><div class="norm-fill {{$status}} pct-{{pctBucket .NormPercent}}"></div></div>
+			<span class="norm-num mono">{{.Normalized.Int64}}</span>
+		</div>
+		{{else}}<span class="na">&mdash;</span>{{end}}
+	</td>
+	<td role="cell" class="mono muted narrow" data-label="worst">{{if .Worst.Valid}}{{.Worst.Int64}}{{else}}&mdash;{{end}}</td>
+	<td role="cell" class="mono muted narrow" data-label="threshold">{{if .Threshold.Valid}}{{.Threshold.Int64}}{{else}}&mdash;{{end}}</td>
+	<td role="cell" class="full" data-label="status"><span class="status-dot dot-{{$status}}" aria-hidden="true"></span> <span class="status-text">{{if eq $status "ok"}}Healthy{{else if eq $status "warn"}}Approaching threshold{{else}}Failed{{end}}{{if and .WhenFailed.Valid (ne .WhenFailed.String "")}} ({{.WhenFailed.String}}){{end}}</span></td>
+</tr>
+{{else}}
+<tr role="row"><td role="cell" colspan="6" class="muted">no data yet</td></tr>
+{{end}}
+</table>
+</div>
+
+<h2>trends</h2>
+<div class="trends-grid">
+{{if eq .Disk.Protocol "NVMe"}}
+<div class="trend-card" role="group" aria-labelledby="trend-nvme-used"><h3 class="trend-title" id="trend-nvme-used">Percentage Used</h3>{{template "sparkline" (sparklineFor $.Readings 9004 "Percentage Used" "%")}}</div>
+<div class="trend-card" role="group" aria-labelledby="trend-nvme-written"><h3 class="trend-title" id="trend-nvme-written">Data Units Written</h3>{{template "sparkline" (sparklineFor $.Readings 9006 "Data Units Written" "data units")}}</div>
+<div class="trend-card" role="group" aria-labelledby="trend-nvme-unsafe"><h3 class="trend-title" id="trend-nvme-unsafe">Unsafe Shutdowns</h3>{{template "sparkline" (sparklineFor $.Readings 9011 "Unsafe Shutdowns" "shutdowns")}}</div>
+<div class="trend-card" role="group" aria-labelledby="trend-nvme-media"><h3 class="trend-title" id="trend-nvme-media">Media Errors</h3>{{template "sparkline" (sparklineFor $.Readings 9012 "Media Errors" "errors")}}</div>
+{{else}}
+<div class="trend-card" role="group" aria-labelledby="trend-temp"><h3 class="trend-title" id="trend-temp">Temperature</h3>{{template "sparkline" (sparklineFor $.Readings 194 "Temperature" "°C")}}</div>
+<div class="trend-card" role="group" aria-labelledby="trend-realloc"><h3 class="trend-title" id="trend-realloc">Reallocated Sectors</h3>{{template "sparkline" (sparklineFor $.Readings 5 "Reallocated Sectors" "sectors")}}</div>
+<div class="trend-card" role="group" aria-labelledby="trend-pending"><h3 class="trend-title" id="trend-pending">Pending Sectors</h3>{{template "sparkline" (sparklineFor $.Readings 197 "Pending Sectors" "sectors")}}</div>
+{{end}}
+</div>
+{{end}}
+
+{{define "sparkline"}}
+{{if .HasData}}
+<div class="trend-val">{{if eq .Unit "°C"}}{{.Last}}&deg;C{{else}}{{.Last}}{{if .Unit}} <span class="trend-unit">{{.Unit}}</span>{{end}}{{end}}</div><svg width="{{.W}}" height="{{.H}}" viewBox="0 0 {{.W}} {{.H}}" class="sparkline" role="img" aria-label="trend over {{len .Bars}} readings, {{.Trend}}: latest {{.Last}}{{if .Unit}} {{.Unit}}{{end}}, range {{.Min}} to {{.Max}}">{{range .Bars}}<rect x="{{printf "%.1f" .X}}" y="0" width="{{printf "%.1f" .SlotW}}" height="{{.SlotH}}" fill="transparent"><title>{{if .Missing}}no data{{else}}{{.V}}{{end}} @ {{.When}}</title></rect>{{if not .Missing}}<rect x="{{printf "%.1f" .X}}" y="{{printf "%.1f" .Y}}" width="{{printf "%.1f" .W}}" height="{{printf "%.1f" .H}}" rx="1" fill="{{.Color}}" pointer-events="none"/>{{end}}{{end}}</svg><span class="muted">{{.Min}}&ndash;{{.Max}} &middot; {{.Trend}}</span>
+<!-- note: keyboard/touch path to every bar's value: one tab stop (summary) per chart, then a real table. why: hover-only <title> tooltips are unreachable without a mouse (WCAG 1.1.1, 2.1.1, 2.5.1). -->
+<details class="trend-data"><summary>Show data table ({{len .Rows}} readings)</summary>
+{{if .Capped}}<p class="muted">Showing the latest {{len .Rows}} of {{.Total}} readings.</p>{{end}}
+<div class="table-wrap" tabindex="0" role="region" aria-label="{{.Title}} data table"><table>
+<caption>{{.Title}}: all plotted readings, newest first</caption>
+<thead><tr><th scope="col">Collected (UTC)</th><th scope="col">Value{{if .Unit}} ({{.Unit}}){{end}}</th></tr></thead>
+<tbody>{{range .Rows}}<tr><th scope="row">{{.When}}</th><td{{if .Missing}} class="muted"{{end}}>{{.Value}}</td></tr>
+{{end}}</tbody></table></div></details>
+{{else}}
+<div class="trend-val na">—</div><span class="muted">no data yet</span>
+{{end}}
+{{end}}

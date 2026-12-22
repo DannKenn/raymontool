@@ -1,0 +1,62 @@
+{{define "content"}}
+{{template "disk_header" (diskTab .Disk "history" 0)}}
+
+<div class="table-wrap table-card stack dense" tabindex="0" role="region" aria-label="recent readings table">
+<table role="table">
+<caption class="sr-only">recent readings</caption>
+{{if eq .Disk.Protocol "NVMe"}}
+<tr role="row">
+	<th role="columnheader" scope="col">time (UTC)</th><th role="columnheader" scope="col">health</th><th role="columnheader" scope="col" class="num">temp</th><th role="columnheader" scope="col" class="num">power-on hrs</th>
+	<th role="columnheader" scope="col" class="num">percentage used</th><th role="columnheader" scope="col" class="num">data units read</th><th role="columnheader" scope="col" class="num">data units written</th>
+	<th role="columnheader" scope="col" class="num">unsafe shutdowns</th><th role="columnheader" scope="col" class="num">media errors</th>
+</tr>
+{{range .Readings}}
+<tr role="row">
+	<td role="cell" class="muted card-head full mono" data-label="time (UTC)">{{.CollectedAt | unixToTimeShort}}</td>
+	<td role="cell" data-label="health">{{if .SmartPassed}}<span class="badge pass health-badge">PASSED</span>{{else}}<span class="badge fail health-badge">FAILED</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="temp">{{if attrOK .Attrs 194}}{{$t := attrRaw .Attrs 194}}<span class="{{tempClassFor $.Disk $t}}">{{$t}}&deg;C</span>{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="power-on hrs">{{if attrOK .Attrs 9}}{{formatIntVal (attrRaw .Attrs 9)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="percentage used">{{if attrOK .Attrs 9004}}{{formatIntVal (attrRaw .Attrs 9004)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="data units read">{{if attrOK .Attrs 9005}}{{formatIntVal (attrRaw .Attrs 9005)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="data units written">{{if attrOK .Attrs 9006}}{{formatIntVal (attrRaw .Attrs 9006)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="unsafe shutdowns">{{if attrOK .Attrs 9011}}{{formatIntVal (attrRaw .Attrs 9011)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="media errors">{{if attrOK .Attrs 9012}}{{formatIntVal (attrRaw .Attrs 9012)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+</tr>
+{{else}}
+<tr role="row"><td role="cell" colspan="9" class="muted">No readings yet.</td></tr>
+{{end}}
+{{else}}
+<tr role="row">
+	<th role="columnheader" scope="col">time (UTC)</th><th role="columnheader" scope="col">health</th><th role="columnheader" scope="col" class="num">temp</th><th role="columnheader" scope="col" class="num">power-on hrs</th>
+	<th role="columnheader" scope="col" class="num">id1</th><th role="columnheader" scope="col" class="num">id5</th><th role="columnheader" scope="col" class="num">id197</th><th role="columnheader" scope="col" class="num">id198</th><th role="columnheader" scope="col" class="num">id199</th>
+</tr>
+{{range .Readings}}
+<tr role="row">
+	<td role="cell" class="muted card-head full mono" data-label="time (UTC)">{{.CollectedAt | unixToTimeShort}}</td>
+	<td role="cell" data-label="health">{{if .SmartPassed}}<span class="badge pass health-badge">PASSED</span>{{else}}<span class="badge fail health-badge">FAILED</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="temp">{{if attrOK .Attrs 194}}{{$t := attrRaw .Attrs 194}}<span class="{{tempClassFor $.Disk $t}}">{{$t}}&deg;C</span>{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="power-on hrs">{{if attrOK .Attrs 9}}{{formatIntVal (attrRaw .Attrs 9)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="id1">{{if attrOK .Attrs 1}}{{formatIntVal (attrRaw .Attrs 1)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="id5">{{if attrOK .Attrs 5}}{{formatIntVal (attrRaw .Attrs 5)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="id197">{{if attrOK .Attrs 197}}{{formatIntVal (attrRaw .Attrs 197)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="id198">{{if attrOK .Attrs 198}}{{formatIntVal (attrRaw .Attrs 198)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="num mono" data-label="id199">{{if attrOK .Attrs 199}}{{formatIntVal (attrRaw .Attrs 199)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+</tr>
+{{else}}
+<tr role="row"><td role="cell" colspan="9" class="muted">No readings yet.</td></tr>
+{{end}}
+{{end}}
+</table>
+</div>
+{{template "pager" .Page}}
+
+<div class="action-group danger-zone">
+	<div class="action-split">
+		<div class="danger-info">
+			<h2 class="group-title">clear readings</h2>
+			<p class="muted">Deletes all reading history for this disk, including the SMART attribute snapshots and any self-test/error/temperature log rows tied to them. Not undoable.</p>
+		</div>
+		<a href="/disks/{{.Disk.DiskID}}/history/clear/confirm" class="btn fail">clear readings&hellip;</a>
+	</div>
+</div>
+{{end}}

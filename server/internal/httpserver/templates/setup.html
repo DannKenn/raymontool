@@ -1,0 +1,36 @@
+{{define "content"}}
+<div class="login-brand">raymontool</div>
+<h1>first-time setup</h1>
+<p>Set the password used to access this raymontool install. There is no username &mdash; one shared password protects the whole deployment.</p>
+
+<h2>where to find the setup code</h2>
+<p>To prove you operate this server, enter the one-time setup code. raymontool wrote it <strong>once</strong>, when it started, to its server log (not to this page and not to a file):</p>
+<ol>
+	<li>Open the server log, for example <code>docker logs raymontool</code> (or your service manager's log viewer).</li>
+	<li>Find the single line with <code>security.setup_code</code> (channel <code>security</code>, level WARN).</li>
+	<li>Copy the value of its <code>setup_code</code> field into the box below.</li>
+</ol>
+<p class="muted">Lost it, or the log has rotated? Restart the server to get a new code; the old one stops working.</p>
+
+{{if eq .Error "code"}}<p class="fail" id="setup-error" role="alert">wrong setup code — check the server log</p>{{end}}
+{{if eq .Error "too_short"}}<p class="fail" id="setup-error" role="alert">password must be at least 10 characters</p>{{end}}
+{{if eq .Error "mismatch"}}<p class="fail" id="setup-error" role="alert">passwords did not match</p>{{end}}
+<form method="post" action="/setup">
+<table role="table" class="form-table">
+<caption class="sr-only">first-time setup</caption>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="setup_code">setup code</label></th>
+	<td role="cell"><input type="text" id="setup_code" name="setup_code" autocomplete="off" spellcheck="false" required{{if eq .Error "code"}} aria-invalid="true" aria-describedby="setup-error"{{end}}></td>
+</tr>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="password">new password <span class="muted">(at least 10 characters)</span></label></th>
+	<td role="cell"><input type="password" id="password" name="password" minlength="10" autocomplete="new-password" required{{if or (eq .Error "too_short") (eq .Error "mismatch")}} aria-invalid="true" aria-describedby="setup-error"{{end}}></td>
+</tr>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="confirm">confirm password</label></th>
+	<td role="cell"><input type="password" id="confirm" name="confirm" minlength="10" autocomplete="new-password" required{{if eq .Error "mismatch"}} aria-invalid="true" aria-describedby="setup-error"{{end}}></td>
+</tr>
+</table>
+<p><button type="submit" class="btn-block">set password</button></p>
+</form>
+{{end}}

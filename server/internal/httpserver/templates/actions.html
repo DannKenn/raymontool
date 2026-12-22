@@ -1,0 +1,92 @@
+{{define "content"}}
+{{template "disk_header" (diskTab .Disk "actions" 0)}}
+
+{{if not .CollectorReachable}}
+<div class="temp-warning temp-red" role="alert">
+	Collector unreachable &mdash; queued actions will run once it reconnects.
+</div>
+{{else}}
+<p class="muted">
+	Actions run on the collector's next hourly tick, not immediately. Collector: <span class="pass">reachable now</span>.
+</p>
+{{end}}
+
+{{if .ActiveSelfTest}}
+<div class="temp-warning temp-yellow">
+	<strong>Self-test in progress</strong> &mdash; {{.ActiveSelfTest.Status}}.
+	<div class="norm-bar-wrap selftest-progress">
+		<div class="norm-bar wide" role="progressbar" aria-label="self-test progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{sub100 .ActiveSelfTest.RemainingPercent}}"><div class="norm-fill ok pct-{{pctBucket (sub100 .ActiveSelfTest.RemainingPercent)}}"></div></div>
+		<span class="norm-num mono">{{sub100 .ActiveSelfTest.RemainingPercent}}%</span>
+	</div>
+	<p class="muted selftest-note">This page is refreshing every 10s while a test is running. Starting another test would fail (smartctl refuses without <code>-t force</code>, which this app deliberately never passes since it would silently discard the progress above) &mdash; abort it first if you need to start a different one now.</p>
+</div>
+{{end}}
+
+<div class="action-group">
+	<h2 class="group-title">self-test</h2>
+	<form class="action-split" method="post" action="/disks/{{.Disk.DiskID}}/actions">
+		<div class="action-btn-cluster">
+			<button type="submit" name="action" value="test_short"{{if .ActiveSelfTest}} disabled{{end}}>short self-test</button>
+			<button type="submit" name="action" value="test_long"{{if .ActiveSelfTest}} disabled{{end}}>long self-test</button>
+			<button type="submit" name="action" value="test_conveyance"{{if .ActiveSelfTest}} disabled{{end}}>conveyance self-test</button>
+		</div>
+		<button type="submit" name="action" value="test_abort"{{if not .ActiveSelfTest}} disabled{{end}}>abort running test</button>
+	</form>
+	<form class="block action-split" method="post" action="/disks/{{.Disk.DiskID}}/daily-selftest">
+		<label>
+			<input type="checkbox" name="enabled" value="1" {{if .Disk.DailySelfTestEnabled}}checked{{end}}>
+			Run a short self-test automatically once a day (02:00 UTC)
+		</label>
+		<button type="submit">save</button>
+	</form>
+</div>
+
+<div class="action-group">
+	<h2 class="group-title">drive-managed logging</h2>
+	<div class="action-pair">
+		<span class="action-pair-label">Autosave</span>
+		<form class="seg-group" method="post" action="/disks/{{.Disk.DiskID}}/actions">
+			<button type="submit" name="action" value="saveauto_on">on</button>
+			<button type="submit" name="action" value="saveauto_off">off</button>
+		</form>
+	</div>
+	<div class="action-pair">
+		<span class="action-pair-label">Offline-auto</span>
+		<form class="seg-group" method="post" action="/disks/{{.Disk.DiskID}}/actions">
+			<button type="submit" name="action" value="offlineauto_on">on</button>
+			<button type="submit" name="action" value="offlineauto_off">off</button>
+		</form>
+	</div>
+</div>
+
+<div class="action-group">
+	<h2 class="group-title">SMART monitoring</h2>
+	<div class="action-split">
+		<form method="post" action="/disks/{{.Disk.DiskID}}/actions">
+			<button type="submit" name="action" value="smart_on">enable SMART</button>
+		</form>
+		<a href="/disks/{{.Disk.DiskID}}/actions/confirm?action=smart_off" class="btn fail">disable SMART&hellip;</a>
+	</div>
+</div>
+
+<h2>request history</h2>
+{{if .ActionHistory}}
+<div class="table-wrap table-card stack" tabindex="0" role="region" aria-label="request history table">
+<table role="table">
+<caption class="sr-only">request history</caption>
+<tr role="row"><th role="columnheader" scope="col">requested (UTC)</th><th role="columnheader" scope="col">action</th><th role="columnheader" scope="col">status</th><th role="columnheader" scope="col">smartctl output</th></tr>
+{{range .ActionHistory}}
+<tr role="row">
+	<td role="cell" class="muted card-head full" data-label="requested (UTC)">{{.CreatedAt | unixToTimeShort}}</td>
+	<td role="cell" data-label="action">{{.Action}}</td>
+	<td role="cell" data-label="status">{{if .ExecutedAt.Valid}}<span class="pass">done {{.ExecutedAt.Int64 | unixToTimeShort}}</span>{{else}}<span class="muted">pending{{if not $.CollectorReachable}} &mdash; collector unreachable{{end}}</span>{{end}}</td>
+	<td role="cell" class="full" data-label="smartctl output">{{if .Result}}<details><summary class="muted">show<span class="sr-only"> smartctl output for {{.Action}} requested {{.CreatedAt | unixToTimeShort}}</span></summary><pre class="action-log" tabindex="0">{{.Result}}</pre></details>{{else}}<span class="na">&mdash;</span>{{end}}</td>
+</tr>
+{{end}}
+</table>
+</div>
+{{template "pager" .ActionHistoryPage}}
+{{else}}
+<p class="muted">No actions requested yet.</p>
+{{end}}
+{{end}}

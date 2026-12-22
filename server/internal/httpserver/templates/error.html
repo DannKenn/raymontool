@@ -1,0 +1,6 @@
+{{define "content"}}
+<h1>{{.Heading}}</h1>
+<p>{{.Explanation}}</p>
+{{if .Detail}}<p class="fail" role="alert">{{.Detail}}</p>{{end}}
+<p class="btn-row"><a class="btn" href="/">back to the dashboard</a>{{if .ShowLogin}} <a class="btn" href="/login">log in</a>{{end}}</p>
+{{end}}

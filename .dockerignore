@@ -1,0 +1,7 @@
+.git
+*.md
+server/raymontool
+*.db
+*.db-shm
+*.db-wal
+.env

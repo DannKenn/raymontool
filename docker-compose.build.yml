@@ -1,0 +1,23 @@
+# Native build (for developers): builds both images from this checkout
+# instead of pulling them. This is an OVERRIDE of docker-compose.yml, not a
+# standalone stack — volumes, healthchecks and the collector's host mounts
+# are defined once there, so the two can never drift apart. Always pass both
+# files:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+# The local image names below differ from the registry ones on purpose, so a
+# locally built image is never confused with (or overwritten by) a pulled
+# release.
+services:
+  raymontool:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: raymontool:local
+    pull_policy: never
+
+  collector:
+    build:
+      context: .
+      dockerfile: Dockerfile.collector
+    image: raymontool-collector:local
+    pull_policy: never

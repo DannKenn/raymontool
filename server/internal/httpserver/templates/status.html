@@ -1,0 +1,22 @@
+{{define "content"}}
+<h1>system status</h1>
+<p class="muted">raymontool's own resource usage — separate from the monitored disks' SMART health.</p>
+
+<dl class="kpi-row">
+	<div class="kpi">
+		<dt class="kpi-label">raymontool RAM</dt>
+		<dd class="kpi-val">{{.System.ServerRSSBytes | bytesToHumanU}}</dd>
+		<dd class="kpi-sub">this process</dd>
+	</div>
+	<div class="kpi">
+		<dt class="kpi-label">collector RAM</dt>
+		{{if .System.CollectorRSSBytes}}
+		<dd class="kpi-val">{{derefUint64 .System.CollectorRSSBytes | bytesToHumanU}}</dd>
+		<dd class="kpi-sub">reachable now</dd>
+		{{else}}
+		<dd class="kpi-val na">&mdash;<span class="sr-only"> not available</span></dd>
+		<dd class="kpi-sub">unreachable</dd>
+		{{end}}
+	</div>
+</dl>
+{{end}}

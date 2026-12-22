@@ -1,0 +1,49 @@
+{{define "content"}}
+<div class="page-head">
+	<h1>disk bays{{if .Disks}} <span class="head-meta">{{len .Disks}} drives{{if .FailedCount}} &middot; <span class="fail">{{.FailedCount}} failed</span>{{end}}{{if .StaleCount}} &middot; <span class="temp-yellow">{{.StaleCount}} stale</span>{{end}}</span>{{end}}</h1>
+	<div class="head-actions">
+		<span class="muted mono">{{.UpdatedAt}}</span>
+		<form method="post" action="/refresh-now">
+			<button type="submit" title="Triggers an immediate SMART collection on the host, waits for it to finish">refresh now</button>
+		</form>
+	</div>
+</div>
+{{if .Refreshed}}<p class="pass" role="status">refreshed &mdash; data below is current as of now</p>{{end}}
+{{if .RefreshFailed}}<p class="fail" role="alert">refresh failed: {{.RefreshFailed}}</p>{{end}}
+
+<div class="table-wrap table-card stack" tabindex="0" role="region" aria-label="disk bays table">
+<table role="table">
+<caption class="sr-only">disk bays</caption>
+<tr role="row"><th role="columnheader" scope="col">bay</th><th role="columnheader" scope="col">disk</th><th role="columnheader" scope="col">protocol</th><th role="columnheader" scope="col" class="num">capacity</th>{{if $.HasAnyDiskSpace}}<th role="columnheader" scope="col">free space</th>{{end}}<th role="columnheader" scope="col">health</th><th role="columnheader" scope="col">temp</th><th role="columnheader" scope="col">last seen (UTC)</th></tr>
+{{range $i, $d := .Disks}}
+<tr role="row"{{if $d.IsStale}} class="row-stale"{{end}}>
+	<td role="cell" class="bay-label inline grow" data-label="bay"><span class="bay-cell"><span class="bay-led {{$d.LEDClass}}" aria-hidden="true"></span><span class="sr-only">{{ledLabel $d.LEDClass}}</span>BAY {{printf "%02d" (add1 $i)}}</span></td>
+	<td role="cell" class="wrap ellipsis mono disk-id card-head" data-label="disk" title="{{$d.DiskID}}{{if $d.Model}} — {{$d.Model}}{{end}}">
+		<a href="/disks/{{$d.DiskID}}">{{shortDiskID $d.DiskID}}</a>
+		{{if $d.Model}}<div class="disk-sub">{{$d.Model}}</div>{{end}}
+	</td>
+	<td role="cell" data-label="protocol"><span class="badge na proto-badge">{{$d.Protocol}}</span> <span class="badge na">{{if $d.IsSSD}}SSD{{else}}HDD{{end}}</span></td>
+	<td role="cell" class="num" data-label="capacity">{{if and $d.HasReading (gt $d.CapacityBytes 0)}}{{$d.CapacityBytes | bytesToHuman}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	{{if $.HasAnyDiskSpace}}
+	<td role="cell" class="full" data-label="free space">
+		{{if $d.TotalBytes}}
+		<span class="{{if ge $d.DiskSpacePercent 90.0}}temp-red{{else if ge $d.DiskSpacePercent 75.0}}temp-yellow{{end}}">{{printf "%.1f" $d.DiskSpacePercent}}%</span>{{if ge $d.DiskSpacePercent 90.0}}<span class="state-note"> (critical)</span>{{else if ge $d.DiskSpacePercent 75.0}}<span class="state-note"> (warning)</span>{{end}}
+		<span class="muted">({{derefUint64 $d.FreeBytes | bytesToHumanU}} free)</span>
+		{{else if $d.NoFilesystem}}<span class="na">no filesystem</span>
+		{{else}}<span class="na">&mdash;</span>{{end}}
+	</td>
+	{{end}}
+	<td role="cell" data-label="health">
+		{{if not $d.HasReading}}<span class="badge na badge-up health-badge">no data</span>
+		{{else if $d.LatestSmartPassed}}<span class="badge pass health-badge">PASSED</span>
+		{{else}}<span class="badge fail health-badge">FAILED</span>{{end}}
+	</td>
+	<td role="cell" data-label="temp">{{if $d.LatestTempCelsius}}<span class="{{$d.TempClass}}">{{$d.LatestTempCelsius}}&deg;C</span>{{with tempLabel $d.TempClass}} <span class="state-note">({{.}})</span>{{end}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="muted full" data-label="last seen">{{if $d.HasReading}}{{$d.LastSeen | unixToTimeShort}}{{if $d.IsStale}}<div class="stale-row"><span class="badge warn" title="collector may be down">stale</span></div>{{end}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+</tr>
+{{else}}
+<tr role="row"><td role="cell" colspan="{{if $.HasAnyDiskSpace}}8{{else}}7{{end}}" class="muted">no disks ingested yet</td></tr>
+{{end}}
+</table>
+</div>
+{{end}}

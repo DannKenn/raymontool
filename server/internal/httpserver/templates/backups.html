@@ -1,0 +1,42 @@
+{{define "content"}}
+<h1>backups</h1>
+<p class="muted">
+	DB snapshots (SQLite VACUUM INTO, gzip-compressed) &mdash; daily/weekly/monthly, running on this process's own internal schedule, no cron needed.
+	Retention counts are set on the <a href="/settings">settings page</a>.
+</p>
+{{if .Ran}}<p class="pass" role="status">{{.Ran}} backup completed just now.</p>{{end}}
+{{if .RunError}}<p class="fail" role="alert">backup failed: {{.RunError}}</p>{{end}}
+
+{{range .Kinds}}
+<div class="action-group">
+	<div class="group-head">
+		<h2 class="group-title">{{.Kind}} <span class="muted">&middot; {{len .Files}} / {{.Retention}} kept</span></h2>
+		<form method="post" action="/backups/{{.Kind}}/run">
+			<button type="submit">back up now</button>
+		</form>
+	</div>
+	{{if .Files}}
+	<div class="table-wrap stack" tabindex="0" role="region" aria-label="{{.Kind}} backups table">
+	<table role="table" class="backups-table">
+	<caption class="sr-only">{{.Kind}} backups</caption>
+	<tr role="row"><th role="columnheader" scope="col">file</th><th role="columnheader" scope="col" class="num">size</th><th role="columnheader" scope="col">created (UTC)</th><th role="columnheader" scope="col"><span class="sr-only">actions</span></th></tr>
+	{{$kind := .Kind}}
+	{{range .Files}}
+	<tr role="row">
+		<td role="cell" class="mono wrap card-head full" data-label="file">{{.Name}}</td>
+		<td role="cell" class="muted num" data-label="size">{{.SizeBytes | bytesToHuman}}</td>
+		<td role="cell" class="muted" data-label="created (UTC)">{{.ModifiedAt | fmtTimeShort}}</td>
+		<td role="cell" class="actions" data-label="actions">
+			<a class="btn" href="/backups/{{$kind}}/{{.Name}}/download" aria-label="download {{.Name}}">download</a>
+			<a class="btn fail" href="/backups/{{$kind}}/{{.Name}}/delete/confirm" aria-label="delete {{.Name}}">delete</a>
+		</td>
+	</tr>
+	{{end}}
+	</table>
+	</div>
+	{{else}}
+	<p class="muted">No {{.Kind}} backups yet.</p>
+	{{end}}
+</div>
+{{end}}
+{{end}}

@@ -1,0 +1,71 @@
+{{define "content"}}
+{{template "disk_header" (diskTab .Disk "logs" 0)}}
+
+<div class="action-group danger-zone">
+	<div class="action-split">
+		<div class="danger-info">
+			<h2 class="group-title">clear logs</h2>
+			<p class="muted">Self-test log and error log live on the drive's own firmware &mdash; clearing only removes our copy. If this physical disk is still in the bay, the next scan re-reads the same drive-side entries and they reappear. Clearing is permanent only after replacing the physical disk in this bay.</p>
+		</div>
+		<a href="/disks/{{.Disk.DiskID}}/logs/clear/confirm" class="btn fail">clear logs&hellip;</a>
+	</div>
+</div>
+
+<h2>self-test log</h2>
+<div class="table-wrap stack" tabindex="0" role="region" aria-label="self-test log table">
+<table role="table">
+<caption class="sr-only">self-test log</caption>
+<tr role="row"><th role="columnheader" scope="col">power-on hrs</th><th role="columnheader" scope="col">test type</th><th role="columnheader" scope="col">status</th><th role="columnheader" scope="col">failing LBA</th></tr>
+{{range .SelfTests}}
+<tr role="row">
+	<td role="cell" class="muted" data-label="power-on hrs">{{.PowerOnHours}}</td>
+	<td role="cell" data-label="test type">{{.TestType}}</td>
+	<td role="cell" data-label="status">
+		{{if .Passed.Valid}}{{if .Passed.Bool}}<span class="pass">{{.Status}}</span>{{else}}<span class="fail">{{.Status}}</span>{{end}}{{else}}{{.Status}}{{end}}
+		{{if and .RemainingPercent.Valid (gt .RemainingPercent.Int64 0)}} <span class="muted">({{.RemainingPercent.Int64}}% remaining)</span>{{end}}
+	</td>
+	<td role="cell" data-label="failing LBA">{{if .FailingLBA.Valid}}{{.FailingLBA.Int64}}{{else}}<span class="na">—</span>{{end}}</td>
+</tr>
+{{else}}
+<tr role="row"><td role="cell" colspan="4" class="muted">no self-tests recorded</td></tr>
+{{end}}
+</table>
+</div>
+{{template "pager" .SelfTestsPage}}
+
+<h2>error log</h2>
+<div class="table-wrap stack" tabindex="0" role="region" aria-label="error log table">
+<table role="table">
+<caption class="sr-only">error log</caption>
+<tr role="row"><th role="columnheader" scope="col">#</th><th role="columnheader" scope="col">lifetime hours</th><th role="columnheader" scope="col">description</th></tr>
+{{range .ErrorLog}}
+<tr role="row">
+	<td role="cell" class="muted" data-label="#">{{.ErrorNumber}}</td>
+	<td role="cell" data-label="lifetime hours">{{if .LifetimeHours.Valid}}{{.LifetimeHours.Int64}}{{else}}<span class="na">—</span>{{end}}</td>
+	<td role="cell" class="full" data-label="description">{{if .Description.Valid}}{{.Description.String}}{{else}}<span class="na">—</span>{{end}}</td>
+</tr>
+{{else}}
+<tr role="row"><td role="cell" colspan="3" class="muted">no errors recorded</td></tr>
+{{end}}
+</table>
+</div>
+{{template "pager" .ErrorLogPage}}
+
+<h2>temperature log</h2>
+<div class="table-wrap stack" tabindex="0" role="region" aria-label="temperature log table">
+<table role="table">
+<caption class="sr-only">temperature log</caption>
+<tr role="row"><th role="columnheader" scope="col">time</th><th role="columnheader" scope="col">level</th><th role="columnheader" scope="col">message</th></tr>
+{{range .Events}}
+<tr role="row">
+	<td role="cell" class="muted card-head" data-label="time">{{.OccurredAt | unixToTime}}</td>
+	<td role="cell" data-label="level"><span class="temp-{{.Level}}">{{.Level}}</span></td>
+	<td role="cell" class="full" data-label="message">{{.Message}}</td>
+</tr>
+{{else}}
+<tr role="row"><td role="cell" colspan="3" class="muted">no threshold crossings recorded</td></tr>
+{{end}}
+</table>
+</div>
+{{template "pager" .EventsPage}}
+{{end}}

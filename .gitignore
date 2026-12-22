@@ -1,0 +1,8 @@
+*.db
+*.db-shm
+*.db-wal
+.env
+/server/raymontool
+/server/vendor/
+/data/
+coverage.out

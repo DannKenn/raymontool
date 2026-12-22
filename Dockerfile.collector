@@ -1,0 +1,52 @@
+# raymontool-collector — needs smartctl and raw /dev/disk/by-id access, so
+# unlike the main server image this can't run on scratch: it needs
+# smartmontools installed.
+# Runs as root on purpose (trivy DS-0002 suppressed in .trivyignore.yaml): raw
+# SG_IO/NVMe access to /dev needs it. It hands its /data/smart output to the
+# server's group (gid 65532, see cmd/collector/access.go) so the non-root
+# server can read it.
+# Build multi-arch: docker buildx build --platform linux/amd64,linux/arm64 -f Dockerfile.collector .
+
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27-bookworm AS build
+WORKDIR /src
+
+# See Dockerfile for why the toolchain is pinned.
+ENV GOTOOLCHAIN=go1.27.5
+
+# Dependencies come from the Go module proxy (no vendor/ directory); see Dockerfile.
+COPY server/go.mod server/go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+
+COPY server/ ./
+
+ARG TARGETOS
+ARG TARGETARCH
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+	CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+	go build -trimpath -ldflags="-s -w" -o /out/raymontool-collector ./cmd/collector
+
+FROM docker.io/library/debian:bookworm-slim
+# NOTE: explicit libpcre2-8-0 upgrade — WHY: smartmontools pulls libpcre2,
+# and stale bookworm-slim snapshots ship 10.42-1 with CVE-2026-86145/89156-89161;
+# fixed in 10.42-1+deb12u1. apt-get update alone would fetch it on a fresh
+# build, but the explicit upgrade guarantees it even if base layer is old.
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends smartmontools \
+	&& apt-get upgrade -y libpcre2-8-0 \
+	&& rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /out/raymontool-collector /raymontool-collector
+
+# The binary itself runs a pass on startup, then hourly via an internal
+# ticker, and serves POST /trigger on :2223 for the server's "refresh now"
+# button — no external timer or loop needed here.
+EXPOSE 2223
+
+# exec form, no shell needed (this image has one, unlike the server's
+# scratch base, but no curl/wget — only smartmontools is installed above).
+# The binary checks itself via -healthcheck (see cmd/collector/main.go),
+# same convention as the server image's own HEALTHCHECK.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+	CMD ["/raymontool-collector", "-healthcheck"]
+
+ENTRYPOINT ["/raymontool-collector"]

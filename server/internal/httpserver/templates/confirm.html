@@ -1,0 +1,13 @@
+{{define "content"}}
+<div class="confirm-card">
+	<h1>confirm</h1>
+	<div class="temp-warning temp-red" role="alert">
+		{{.Message}}
+	</div>
+	<form class="btn-row" method="post" action="{{.FormAction}}">
+		{{if .Action}}<input type="hidden" name="action" value="{{.Action}}">{{end}}
+		<a class="btn" href="{{.CancelURL}}">cancel</a>
+		<button type="submit" class="fail">{{.ConfirmLabel}}</button>
+	</form>
+</div>
+{{end}}

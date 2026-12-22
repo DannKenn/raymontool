@@ -1,0 +1,14 @@
+{{define "content"}}
+<div class="login-card">
+	<div class="login-brand">raymontool</div>
+	<h1>login</h1>
+	{{if eq .Error "invalid"}}<p class="fail" id="login-error" role="alert">wrong password</p>{{end}}
+	{{if eq .Error "rate_limited"}}<p class="fail" id="login-error" role="alert">too many attempts — wait a moment and try again</p>{{end}}
+	{{if eq .Error "busy"}}<p class="fail" id="login-error" role="alert">server busy — try again in a moment</p>{{end}}
+	<form method="post" action="/login" class="login-form">
+		<label for="password" class="login-label">password</label>
+		<input type="password" id="password" name="password" autocomplete="current-password" required autofocus{{if .Error}} aria-describedby="login-error"{{end}}{{if eq .Error "invalid"}} aria-invalid="true"{{end}}>
+		<button type="submit" class="btn-block btn-primary">log in</button>
+	</form>
+</div>
+{{end}}

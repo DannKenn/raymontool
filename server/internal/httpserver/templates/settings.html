@@ -1,0 +1,161 @@
+{{define "content"}}
+<h1>settings</h1>
+{{if .Saved}}<p class="pass" role="status">saved</p>{{end}}
+<form method="post" action="/settings">
+
+<h2>collector</h2>
+<p class="muted">Read by the collector before each smartctl run (GET /api/config). Changes apply on the collector's next hourly tick.</p>
+<table role="table" class="form-table">
+<caption class="sr-only">collector settings</caption>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="smartctl_device">smartctl -d (device type)</label></th>
+	<td role="cell">
+		<select name="smartctl_device" id="smartctl_device">
+			{{$cur := .Device}}
+			{{range .DeviceOptions}}
+			<option value="{{.}}" {{if eq . $cur}}selected{{end}}>{{.}}</option>
+			{{end}}
+		</select>
+	</td>
+</tr>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="smartctl_nocheck">smartctl -n (nocheck mode)</label></th>
+	<td role="cell">
+		<select name="smartctl_nocheck" id="smartctl_nocheck">
+			{{$cur2 := .Nocheck}}
+			{{range .NocheckOptions}}
+			<option value="{{.}}" {{if eq . $cur2}}selected{{end}}>{{.}}</option>
+			{{end}}
+		</select>
+	</td>
+</tr>
+</table>
+
+<h2>temperature thresholds</h2>
+<p class="muted">Below yellow is normal. Yellow/red drive the disk-list LED, the per-disk warning banner, and the temperature log.</p>
+<div class="table-wrap stack" tabindex="0" role="region" aria-label="temperature thresholds table">
+<table role="table" class="thresholds-table">
+<caption class="sr-only">temperature thresholds</caption>
+<tr role="row"><th role="columnheader" scope="col"><span class="sr-only">drive type</span></th><th role="columnheader" scope="col"><span class="status-dot dot-warn" aria-hidden="true"></span> yellow at</th><th role="columnheader" scope="col"><span class="status-dot dot-bad" aria-hidden="true"></span> red at</th></tr>
+<tr role="row">
+	<th role="rowheader" scope="row">HDD / SATA / SAS</th>
+	<td role="cell" data-label="yellow at"><span class="input-with-unit"><input type="number" name="temp_hdd_yellow" value="{{.Thresholds.HDDYellow}}" min="1" aria-label="yellow at, HDD / SATA / SAS, degrees Celsius" required><span class="muted">&deg;C</span></span></td>
+	<td role="cell" data-label="red at"><span class="input-with-unit"><input type="number" name="temp_hdd_red" value="{{.Thresholds.HDDRed}}" min="1" aria-label="red at, HDD / SATA / SAS, degrees Celsius" required><span class="muted">&deg;C</span></span></td>
+</tr>
+<tr role="row">
+	<th role="rowheader" scope="row">NVMe</th>
+	<td role="cell" data-label="yellow at"><span class="input-with-unit"><input type="number" name="temp_nvme_yellow" value="{{.Thresholds.NvmeYellow}}" min="1" aria-label="yellow at, NVMe, degrees Celsius" required><span class="muted">&deg;C</span></span></td>
+	<td role="cell" data-label="red at"><span class="input-with-unit"><input type="number" name="temp_nvme_red" value="{{.Thresholds.NvmeRed}}" min="1" aria-label="red at, NVMe, degrees Celsius" required><span class="muted">&deg;C</span></span></td>
+</tr>
+</table>
+</div>
+
+<h2>retention</h2>
+<table role="table" class="form-table">
+<caption class="sr-only">retention</caption>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="log_retention_days">self-test / error / temperature log history</label></th>
+	<td role="cell">
+		<select name="log_retention_days" id="log_retention_days">
+			{{$curLog := .LogRetentionDays}}
+			<option value="1" {{if eq $curLog 1}}selected{{end}}>1 day</option>
+			<option value="7" {{if eq $curLog 7}}selected{{end}}>7 days</option>
+			<option value="15" {{if eq $curLog 15}}selected{{end}}>15 days</option>
+			<option value="30" {{if eq $curLog 30}}selected{{end}}>30 days</option>
+			<option value="0" {{if eq $curLog 0}}selected{{end}}>unlimited</option>
+		</select>
+	</td>
+</tr>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="readings_retention_days">SMART readings history</label></th>
+	<td role="cell">
+		<select name="readings_retention_days" id="readings_retention_days">
+			{{$curReadings := .ReadingsRetentionDays}}
+			<option value="30" {{if eq $curReadings 30}}selected{{end}}>30 days</option>
+			<option value="90" {{if eq $curReadings 90}}selected{{end}}>90 days</option>
+			<option value="365" {{if eq $curReadings 365}}selected{{end}}>1 year</option>
+			<option value="0" {{if eq $curReadings 0}}selected{{end}}>unlimited</option>
+		</select>
+		<p class="muted field-note">Also removes that reading's self-test/error history if it's older than this — shorter than the log retention above wins for readings past this window.</p>
+	</td>
+</tr>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="json_retention_days">raw JSON snapshots</label></th>
+	<td role="cell"><span class="input-with-unit"><input type="number" id="json_retention_days" name="json_retention_days" value="{{.JSONRetentionDays}}" min="1" required><span class="muted">days</span></span></td>
+</tr>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="backup_retention_daily">daily backups kept</label></th>
+	<td role="cell"><span class="input-with-unit"><input type="number" id="backup_retention_daily" name="backup_retention_daily" value="{{.BackupRetention.Daily}}" min="1" required><span class="muted">backups</span></span></td>
+</tr>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="backup_retention_weekly">weekly backups kept</label></th>
+	<td role="cell"><span class="input-with-unit"><input type="number" id="backup_retention_weekly" name="backup_retention_weekly" value="{{.BackupRetention.Weekly}}" min="1" required><span class="muted">backups</span></span></td>
+</tr>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="backup_retention_monthly">monthly backups kept</label></th>
+	<td role="cell"><span class="input-with-unit"><input type="number" id="backup_retention_monthly" name="backup_retention_monthly" value="{{.BackupRetention.Monthly}}" min="1" required><span class="muted">backups</span></span></td>
+</tr>
+</table>
+
+<h2>SMART failure alert</h2>
+<p class="muted">POSTed as JSON the moment a disk's overall SMART health check transitions to FAILED — one alert per failure, not one every hourly ingest tick. Leave blank to disable. This reports a disk's own health state, not application errors.</p>
+{{if .WebhookTested}}<p class="pass" role="status">test webhook delivered</p>{{end}}
+{{if .WebhookError}}<p class="fail" role="alert">test webhook failed: {{.WebhookError}}</p>{{end}}
+<table role="table" class="form-table">
+<caption class="sr-only">SMART failure alert</caption>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="alert_webhook_url">webhook URL</label></th>
+	<td role="cell">
+		<div class="input-with-btn">
+			<input type="url" id="alert_webhook_url" name="alert_webhook_url" value="{{.AlertWebhookURL}}" placeholder="https://...">
+			<button type="submit" formaction="/settings/test-webhook" formnovalidate>test webhook</button>
+		</div>
+	</td>
+</tr>
+</table>
+
+<div class="form-actions"><button type="submit" class="btn-block btn-primary">save settings</button></div>
+</form>
+
+<div class="settings-section-sep">
+<h2>login password</h2>
+{{if .PwSaved}}<p class="pass" role="status">password changed</p>{{end}}
+{{if eq .PwError "current"}}<p class="fail" id="pw-error" role="alert">current password is incorrect</p>{{end}}
+{{if eq .PwError "too_short"}}<p class="fail" id="pw-error" role="alert">new password must be at least 10 characters</p>{{end}}
+{{if eq .PwError "mismatch"}}<p class="fail" id="pw-error" role="alert">new passwords did not match</p>{{end}}
+{{if eq .PwError "rate_limited"}}<p class="fail" id="pw-error" role="alert">too many attempts, wait and retry</p>{{end}}
+{{if eq .PwError "busy"}}<p class="fail" id="pw-error" role="alert">server busy, retry</p>{{end}}
+<form method="post" action="/settings/password">
+<table role="table" class="form-table">
+<caption class="sr-only">change login password</caption>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="current_password">current password</label></th>
+	<td role="cell"><input type="password" id="current_password" name="current_password" autocomplete="current-password" required{{if eq .PwError "current"}} aria-invalid="true" aria-describedby="pw-error"{{end}}></td>
+</tr>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="new_password">new password</label></th>
+	<td role="cell">
+		<input type="password" id="new_password" name="new_password" minlength="10" autocomplete="new-password" required{{if or (eq .PwError "too_short") (eq .PwError "mismatch")}} aria-invalid="true" aria-describedby="pw-error"{{end}}>
+		<p class="muted field-note">At least 10 characters.</p>
+	</td>
+</tr>
+<tr role="row">
+	<th role="rowheader" scope="row"><label for="confirm_password">confirm new password</label></th>
+	<td role="cell"><input type="password" id="confirm_password" name="confirm_password" minlength="10" autocomplete="new-password" required{{if eq .PwError "mismatch"}} aria-invalid="true" aria-describedby="pw-error"{{end}}></td>
+</tr>
+</table>
+<div class="form-actions"><button type="submit" class="btn-block btn-primary">change password</button></div>
+</form>
+</div>
+
+<div class="settings-section-sep">
+<h2>interface <span class="muted">(this browser only)</span></h2>
+<table role="table" class="form-table">
+<caption class="sr-only">interface preferences</caption>
+<tr role="row">
+	<th role="rowheader" scope="row">theme</th>
+	<td role="cell" class="cell-right">{{template "theme_form" .}}</td>
+</tr>
+</table>
+</div>
+{{end}}

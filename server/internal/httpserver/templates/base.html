@@ -1,0 +1,861 @@
+{{define "base"}}
+<!DOCTYPE html>
+<html lang="en"{{with .Theme}} data-theme="{{.}}"{{end}}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="{{.ThemeScheme}}">
+{{if .AutoRefresh}}<meta http-equiv="refresh" content="{{.RefreshSeconds}}; url={{.RefreshURL}}">{{end}}
+<title>raymontool{{if .Title}} &middot; {{.Title}}{{end}}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>
+	:root {
+		color-scheme: light dark; /* System: the browser picks per OS; native controls/scrollbars follow */
+		/* server-chassis palette: warm near-black body, one step of dark
+		   gray for panels/rows, purple as the single recurring accent
+		   (link/focus/sparkline default) — status colors (LED green/amber/red)
+		   stay separate since they're a signal, not a brand color. */
+		--bg: #141313;
+		--panel: #1c1b1b;
+		--panel-2: #232222;
+		--rule: #333030;
+		--text: #e8e4dd;
+		--muted: #c4bdb2;
+		--accent: #cbb0ff;
+		--accent-dim: #9a7ee0;
+		--led-green: #3ddc84;
+		--led-amber: #ffd147;
+		--led-red: #ff5a5a;
+		--led-red-note: #ff8a8a;
+		--led-off: #9e978d; /* "no data" LED outline, >= 3:1 on the page and panel backgrounds (WCAG 1.4.11); drawn hollow so it is not a dim green */
+		--muted-2: #b4ada2; /* every text/background pairing in use is >= 4.5:1 */
+		--control-border: #7a746a; /* form-control outline, >= 3:1 against the page and panel backgrounds (WCAG 1.4.11) */
+		--led-green-bg: #0e2a1c;
+		--led-red-bg: #341313;
+		--warn-bg-yellow: #2a2004;
+		--warn-bg-red: #2a0e0e;
+		--info-bg-prefail: #241f33; /* faint purple tint, matches --accent — a category marker, not an alarm color, unlike the yellow/red warning backgrounds */
+		--font-mono: ui-monospace, "SF Mono", "IBM Plex Mono", Consolas, monospace;
+		--font-body: var(--font-mono); /* phones switch this to the system sans (see the compact block); monospace stays on ids/raw values/code */
+	}
+	/* ===== color mode (Dark / Light / System), see theme.go =====
+	   The dark palette above is the default and also the forced-Dark one
+	   (a visitor who chose Dark has data-theme="dark", which the media block
+	   below excludes, so OS-light cannot override it). Light is declared twice
+	   because a media query cannot share a rule list with an attribute
+	   selector; TestThemeCSS_SingleSource fails if the copies drift.
+	   Every text/background pairing is >= 4.5:1 and every control/graphic
+	   >= 3:1 (WCAG 1.4.3/1.4.11); a11y_contrast_test.go checks all of them. */
+	:root[data-theme="dark"] { color-scheme: dark; }
+	:root[data-theme="light"] {
+		color-scheme: light;
+		--bg: #f6f4f0;
+		--panel: #ffffff;
+		--panel-2: #ece8e1;
+		--rule: #c9c2b7;
+		--text: #1d1a16;
+		--muted: #5a544b;
+		--accent: #5a31b5;
+		--accent-dim: #6a45c4;
+		--led-green: #0a6b35;
+		--led-amber: #865400;
+		--led-red: #b3201a;
+		--led-red-note: #b3201a;
+		--led-off: #7a746a;
+		--muted-2: #625b51;
+		--control-border: #6f695f;
+		--led-green-bg: #e1f4e8;
+		--led-red-bg: #fbe3e1;
+		--warn-bg-yellow: #fff0c9;
+		--warn-bg-red: #fbe3e1;
+		--info-bg-prefail: #ece6fa;
+	}
+	@media (prefers-color-scheme: light) {
+		:root:not([data-theme]) {
+			--bg: #f6f4f0;
+			--panel: #ffffff;
+			--panel-2: #ece8e1;
+			--rule: #c9c2b7;
+			--text: #1d1a16;
+			--muted: #5a544b;
+			--accent: #5a31b5;
+			--accent-dim: #6a45c4;
+			--led-green: #0a6b35;
+			--led-amber: #865400;
+			--led-red: #b3201a;
+		--led-red-note: #b3201a;
+			--led-off: #7a746a;
+			--muted-2: #625b51;
+			--control-border: #6f695f;
+			--led-green-bg: #e1f4e8;
+			--led-red-bg: #fbe3e1;
+			--warn-bg-yellow: #fff0c9;
+			--warn-bg-red: #fbe3e1;
+			--info-bg-prefail: #ece6fa;
+		}
+	}
+	/* ===== end color mode ===== */
+	* { box-sizing: border-box; }
+	/* iOS Safari/Chrome otherwise inflate text after rotation; keep the author's sizes (WCAG 1.4.4 stays possible via browser zoom) */
+	html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+	.mono, code, pre, kbd { font-family: var(--font-mono); }
+	body {
+		font-family: var(--font-body);
+		margin: 0;
+		min-height: 100vh;
+		display: flex;
+		flex-direction: column;
+		background: var(--bg);
+		color: var(--text);
+		font-size: 0.875rem; /* rem, not px: honors the browser's default-font-size setting (WCAG 1.4.4) */
+		line-height: 1.5;
+		overflow-x: clip; /* only .table-wrap should ever scroll sideways, never the whole page; clip (not hidden) so body is not a second scroll container */
+	}
+	/* env(safe-area-inset-*) keeps content out from under the notch/rounded corners (landscape) and the home indicator; needs viewport-fit=cover */
+	.page { width: 100%; flex: 1; display: flex; flex-direction: column; padding: 1.5rem max(2rem, env(safe-area-inset-right)) calc(3rem + env(safe-area-inset-bottom)) max(2rem, env(safe-area-inset-left)); }
+	main { flex: 1; }
+	/* long unbroken ids/filenames wrap instead of forcing sideways scroll */
+	h1 { overflow-wrap: anywhere; }
+	h1, h2 {
+		font-family: var(--font-mono);
+		font-weight: 600;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--text);
+	}
+	.page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1rem; margin-bottom: 0.9rem; }
+	h1 { font-size: 1.08rem; margin: 0 0 0.3rem; }
+	.page-head h1 { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.65rem; }
+	.page-head form { margin: 0; }
+	.head-meta { font-family: var(--font-body); font-size: 0.8rem; font-weight: 400; text-transform: none; letter-spacing: normal; color: var(--muted); }
+	.table-card {
+		background: var(--panel); border: 1px solid var(--rule); border-radius: 6px;
+		overflow-x: auto; max-width: 100%; margin-top: 0.5rem;
+	}
+	.table-card table { margin-top: 0; }
+	.table-card th {
+		background: var(--panel-2); border-bottom: 1px solid var(--control-border);
+		padding: 0.7rem 0.65rem; font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.07em;
+	}
+	.table-card tr:last-child td { border-bottom: 0; }
+	.disk-sub { font-size: 0.78rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 0.12rem; }
+	h2 {
+		font-size: 0.8rem;
+		color: var(--text);
+		font-weight: 700;
+		border-bottom: 1px solid var(--rule);
+		padding-bottom: 0.35rem;
+		margin: 2.2rem 0 0.6rem;
+		letter-spacing: 0.12em;
+	}
+	a { color: var(--accent); text-decoration: none; }
+	a:hover { text-decoration: underline; }
+	/* links inside running text are told apart by more than color (WCAG 1.4.1) */
+	p a { text-decoration: underline; }
+	a:focus-visible, button:focus-visible, .table-wrap:focus-visible, .action-log:focus-visible, main:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	main:focus { outline: none; }
+
+	/* visually hidden, still read by screen readers */
+	.sr-only {
+		position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+		overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+	}
+	/* first tab stop: jumps past the nav straight to <main> (WCAG 2.4.1) */
+	.skip-link {
+		position: absolute; left: 0.5rem; top: -4rem; z-index: 10;
+		background: var(--panel-2); color: var(--text); border: 2px solid var(--accent);
+		border-radius: 3px; padding: 0.5rem 0.9rem;
+	}
+	.skip-link:focus { top: 0.5rem; }
+
+	nav, .topbar {
+		display: flex; flex-wrap: nowrap; gap: 1.2rem; align-items: center;
+		padding: 0.9rem max(2rem, env(safe-area-inset-right)) 0.9rem max(2rem, env(safe-area-inset-left)); border-bottom: 1px solid var(--rule);
+		overflow-x: auto;
+		background: var(--panel);
+		font-family: ui-sans-serif, "IBM Plex Sans Condensed", sans-serif;
+		text-transform: uppercase; font-size: 0.75rem; letter-spacing: 0.1em;
+	}
+	nav a { color: var(--muted); }
+	nav a:hover { color: var(--accent); text-decoration: none; }
+	/* every nav control is at least 24 CSS px tall (WCAG 2.5.8) */
+	nav a, nav form.logout-form button { display: inline-flex; align-items: center; min-height: 1.75rem; }
+	/* current page: bright text + underline-bar, not color alone (WCAG 1.4.1) */
+	nav a[aria-current="page"] { color: var(--text); border-bottom: 2px solid var(--accent); }
+	p a:not(.btn) { display: inline-block; padding: 0.2rem 0; }
+	.brand-name { font-family: var(--font-mono); font-weight: 700; font-size: 0.85rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text); }
+	nav a { flex-shrink: 0; }
+
+	/* weekly.html: one row per ISO week, every tracked attribute inline in
+	   a single cell rather than one table row each — a 15-attribute NVMe
+	   drive previously read as "15 log entries" for what was actually one
+	   week. Single line by design (not wrapped per-chip): .table-wrap's
+	   existing overflow-x:auto handles a week with many attributes the
+	   same way any other wide table on this site already scrolls. */
+	.week-card {
+		background: var(--panel); border: 1px solid var(--rule); border-radius: 6px;
+		padding: 1rem 1.2rem; margin: 0.9rem 0;
+	}
+	.week-head {
+		display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+		padding-bottom: 0.7rem; margin-bottom: 0.7rem; border-bottom: 1px solid var(--rule);
+	}
+	.week-date { font-weight: 700; font-size: 0.95rem; color: var(--text); }
+	.attr-grid {
+		display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+		gap: 0.45rem 1.8rem;
+	}
+	.attr-item {
+		display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem;
+		font-variant-numeric: tabular-nums; padding: 0.25rem 0; border-bottom: 1px solid var(--rule);
+	}
+	.attr-item-name { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.attr-item-val { font-weight: 600; white-space: nowrap; }
+	nav form.logout-form { margin: 0 0 0 auto; flex-shrink: 0; }
+	nav form.logout-form button {
+		background: none; border: none; padding: 0 0.1rem; cursor: pointer;
+		color: var(--muted); font: inherit; text-transform: inherit; letter-spacing: inherit;
+	}
+	nav form.logout-form button:hover { color: var(--accent); }
+
+	.table-wrap { overflow-x: auto; max-width: 100%; margin-top: 0.5rem; }
+	/* scroll affordance without JS: a soft edge shadow appears on whichever side still has content to scroll to
+	   (the two "local" layers cover the "scroll" shadows once the edge is reached) */
+	.table-wrap {
+		background:
+			linear-gradient(to right, var(--bg) 30%, transparent) left center / 1.5rem 100% no-repeat local,
+			linear-gradient(to left, var(--bg) 30%, transparent) right center / 1.5rem 100% no-repeat local,
+			linear-gradient(to right, rgba(128, 128, 128, 0.45), transparent) left center / 0.6rem 100% no-repeat scroll,
+			linear-gradient(to left, rgba(128, 128, 128, 0.45), transparent) right center / 0.6rem 100% no-repeat scroll;
+	}
+	table { border-collapse: collapse; width: 100%; margin-top: 0; }
+	th, td { text-align: left; padding: 0.5rem 0.65rem; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+	/* identifiers a person has to read in full (disk id, model, backup file
+	   name) wrap inside their cell instead of pushing every other column off
+	   screen; the cap keeps a 100-character id from owning the whole row */
+	td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 6rem; max-width: 18rem; }
+	td.ellipsis { max-width: 14.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 1.15rem; }
+	td.ellipsis > a:not(.btn) { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	td.disk-id { max-width: 18rem; }
+	td.disk-id > a:not(.btn) { display: flex; max-width: 100%; overflow: hidden; text-overflow: clip; }
+	.bay-cell { display: inline-flex; align-items: center; gap: 0.65rem; }
+	.stale-row { margin-top: 0.2rem; }
+	th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+	/* links inside table cells are real targets, not running text: give them
+	   a 24px-tall hit area (WCAG 2.5.8) */
+	td a:not(.btn) { display: inline-block; padding: 0.2rem 0; }
+	td .btn + .btn { margin-left: 0.4rem; }
+	th {
+		color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--bg);
+		font-family: ui-sans-serif, "IBM Plex Sans Condensed", sans-serif;
+		text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.08em;
+	}
+	/* row headers (settings thresholds): same look as a plain label cell, not a column-heading look */
+	th[scope="row"] {
+		position: static; background: none; font-family: inherit; text-transform: none;
+		font-size: inherit; letter-spacing: normal; color: var(--text); font-weight: normal;
+	}
+	@media (hover: hover) { tr:hover td { background: var(--panel); } }
+	tr.prefail td { background: var(--info-bg-prefail); }
+
+	/* label/input form layouts: label column fixed so every form on a page
+	   lines up, and their help text wraps (it is not a data table) */
+	.form-table, .thresholds-table { table-layout: fixed; width: 100%; }
+	.form-table tr:last-child th, .form-table tr:last-child td { border-bottom: 0; }
+	.form-table th, .form-table td { white-space: normal; }
+	.form-table th[scope="row"] { vertical-align: top; padding-top: 0.9rem; }
+	.form-table th:first-child, .form-table td:first-child,
+	.thresholds-table th:first-child, .thresholds-table td:first-child { width: 45%; }
+	.thresholds-table th:nth-child(2), .thresholds-table td:nth-child(2) { width: 22%; }
+	.form-table select { min-width: 11rem; }
+	.form-table input[type="number"], .thresholds-table input[type="number"] { width: 7rem; }
+	/* :not([type]) too: the HTML minifier drops the redundant type="text" */
+	.form-table input:not([type="checkbox"]):not([type="number"]) { width: 100%; max-width: 32rem; }
+	.form-table .field-note { margin: 0.25rem 0 0; }
+	.input-with-unit { display: inline-flex; align-items: center; gap: 0.5rem; }
+	.input-with-btn { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+	.input-with-btn input { flex: 1 1 18rem; }
+	.settings-section-sep { margin-top: 2.5rem; padding-top: 1.5rem; border-top: 2px solid var(--rule); }
+	.btn-primary { background: var(--info-bg-prefail); border-color: var(--accent); color: var(--text); font-weight: 700; }
+
+	.pass { color: var(--led-green); }
+	.fail { color: var(--led-red); font-weight: bold; }
+	/* the word that goes with a colored state (never color alone, WCAG 1.4.1) */
+	.state-note { color: var(--muted); font-weight: normal; }
+	.temp-red + .state-note { color: var(--led-red-note); }
+	.temp-yellow + .state-note { color: var(--led-amber); opacity: 0.9; }
+	.na { color: var(--muted-2); }
+	.muted { color: var(--muted); font-size: 0.9em; }
+
+	.badge { display: inline-block; padding: 0.15rem 0.6rem; border-radius: 3px; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.05em; }
+	.badge.pass { background: var(--led-green-bg); color: var(--led-green); border: 1px solid var(--led-green); }
+	.badge.warn { background: var(--warn-bg-yellow); color: var(--led-amber); border: 1px solid var(--led-amber); text-transform: uppercase; }
+	.badge.fail { background: var(--led-red-bg); color: var(--led-red); border: 1px solid var(--led-red); }
+	.badge.na { background: var(--panel-2); color: var(--text); border: 1px solid var(--control-border); }
+	.badge.badge-up { text-transform: uppercase; }
+	.badge.proto-badge { min-width: 3.4rem; text-align: center; }
+	.badge.health-badge { min-width: 5.2rem; text-align: center; }
+	.row-stale .badge.pass, .row-stale .temp-normal { opacity: 0.65; }
+
+	/* 4-layer disk header: breadcrumb, title+badges, 5-column spec strip, underline tabs */
+	.breadcrumb-back {
+		display: inline-flex; align-items: center; min-height: 1.75rem;
+		font-family: ui-sans-serif, "IBM Plex Sans Condensed", sans-serif;
+		font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em;
+		color: var(--muted); margin-bottom: 0.25rem;
+	}
+	.breadcrumb-back:hover { color: var(--accent); text-decoration: none; }
+	.disk-title-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem 1rem; }
+	.disk-title-row h1 { margin: 0; }
+	.disk-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+	.power-badge { display: inline-flex; align-items: center; gap: 0.4rem; }
+	.power-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+	.power-dot.pass { background: var(--led-green); }
+	.power-dot.na { background: var(--led-off); }
+	.drive-info-card {
+		background: var(--panel); border: 1px solid var(--rule); border-radius: 6px;
+		margin: 0.6rem 0 1.4rem; overflow: hidden;
+	}
+	.spec-strip { display: flex; flex-wrap: wrap; }
+	.spec-item {
+		display: flex; flex-direction: column; gap: 0.2rem; min-width: 0;
+		padding: 0.7rem 1.1rem; border-right: 1px solid var(--rule);
+	}
+	.spec-item:last-child { border-right: none; }
+	.spec-item.spec-id { max-width: 16rem; }
+	.spec-label {
+		font-family: ui-sans-serif, "IBM Plex Sans Condensed", sans-serif;
+		font-size: 0.68rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em;
+		color: var(--muted);
+	}
+	.spec-val { font-size: 0.85rem; color: var(--text); white-space: nowrap; }
+	.spec-val.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.drive-info-extra {
+		border-top: 1px solid var(--rule); padding: 0.7rem 1.1rem;
+		display: flex; flex-direction: column; gap: 0.65rem; font-size: 0.85rem;
+	}
+	.drive-info-row {
+		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1.5rem;
+	}
+	.drive-info-row-head { display: flex; flex-direction: column; gap: 0.15rem; }
+	.drive-info-row-label {
+		font-family: ui-sans-serif, "IBM Plex Sans Condensed", sans-serif;
+		font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em;
+		color: var(--muted);
+	}
+	.drive-info-row-sub { font-size: 0.75rem; color: var(--muted-2); }
+	.sct-metrics { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 0.9rem; font-variant-numeric: tabular-nums; }
+	.sct-metric { display: inline-flex; align-items: baseline; gap: 0.4rem; }
+	.sct-k { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+	.sct-v { font-weight: 600; color: var(--text); }
+	.sct-sep { color: var(--rule); user-select: none; }
+
+	/* disk-detail sub-nav — underline tabs matching top <nav> */
+	.subnav {
+		display: flex; flex-wrap: wrap; gap: 1.4rem;
+		margin: 0.7rem 0 1.2rem; border-bottom: 1px solid var(--rule);
+	}
+	.subnav a {
+		display: inline-flex; align-items: center; min-height: 2.1rem; padding: 0.3rem 0.1rem;
+		color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px;
+		font-family: ui-sans-serif, "IBM Plex Sans Condensed", sans-serif;
+		font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em;
+	}
+	.subnav a:hover { color: var(--accent); text-decoration: none; }
+	.subnav a[aria-current="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 700; }
+
+	.table-card.dense th, .table-card.dense td { padding: 0.4rem 0.65rem; }
+	.pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1rem; margin: 0.9rem 0 1.4rem; font-size: 0.82rem; }
+	.pager-right { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.2rem; }
+	.pager-sizes { display: inline-flex; align-items: center; gap: 0.3rem; }
+	.pager-sizes-label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; margin-right: 0.15rem; }
+	.pager-sizes .btn { padding: 0.25rem 0.55rem; min-height: 1.8rem; font-size: 0.76rem; }
+	.pager-sizes .btn.btn-active { background: var(--info-bg-prefail); border-color: var(--accent); color: var(--text); font-weight: 700; }
+	.pager-controls { display: inline-flex; align-items: center; gap: 0.5rem; }
+	.btn.pager-disabled { opacity: 0.4; pointer-events: none; cursor: default; }
+	.action-group.danger-zone { border-color: rgba(239, 68, 68, 0.28); }
+	.danger-info { max-width: 65ch; }
+	.danger-zone .btn { flex-shrink: 0; }
+
+	/* a bordered grouping for a set of related action buttons/links — used
+	   on the actions page so "disable SMART" isn't just a bare link
+	   floating under the button rows. */
+	.action-group { background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 0.9rem 1.1rem; margin-bottom: 1rem; }
+	/* an <h2> (not <h3>) so the heading outline never skips a level, reset to
+	   the small label look it had as an <h3> */
+	.action-group .group-title {
+		margin: 0 0 0.6rem; padding: 0; border: 0; font-size: 0.7rem; color: var(--muted); font-weight: 600;
+		text-transform: uppercase; letter-spacing: 0.08em;
+		font-family: ui-sans-serif, "IBM Plex Sans Condensed", sans-serif;
+	}
+	.action-group form { display: inline; }
+	.action-group form.block { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-top: 0.8rem; padding-top: 0.7rem; border-top: 1px solid var(--rule); }
+	.action-group button, .action-group .btn { margin: 0 0.4rem 0.4rem 0; }
+	.action-group .group-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; margin-bottom: 0.6rem; }
+	.action-group .group-head .group-title { margin: 0; }
+	.action-group .group-head button { margin: 0; }
+	.action-group .action-split { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; }
+	.action-group .action-split button, .action-group .action-split .btn { margin: 0; }
+	.action-btn-cluster { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+	.action-btn-cluster button { margin: 0; }
+	.action-pair {
+		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem;
+		padding: 0.55rem 0; border-bottom: 1px solid var(--rule);
+	}
+	.action-pair:first-of-type { padding-top: 0; }
+	.action-pair:last-child { padding-bottom: 0; border-bottom: 0; }
+	.action-pair-label { font-weight: 600; color: var(--text); }
+	.seg-group { display: inline-flex; }
+	.seg-group button { margin: 0; border-radius: 0; }
+	.seg-group button:first-child { border-radius: 3px 0 0 3px; }
+	.seg-group button:last-child { border-radius: 0 3px 3px 0; border-left: 0; }
+	.refresh-bar-static { min-height: 1.75rem; padding-top: 0.3rem; padding-bottom: 0.3rem; display: flex; align-items: center; }
+	.action-group .table-wrap { background: none; }
+	.backups-table { table-layout: fixed; width: 100%; }
+	.backups-table th:nth-child(1) { width: 46%; }
+	.backups-table th:nth-child(2) { width: 12%; }
+	.backups-table th:nth-child(3) { width: 22%; padding-left: 1.5rem; }
+	.backups-table td:nth-child(3) { padding-left: 1.5rem; }
+	.backups-table th:nth-child(4) { width: 20%; }
+	.backups-table td:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	td.actions { text-align: right; white-space: nowrap; }
+	td.actions .btn:last-child { margin-right: 0; }
+	.form-actions { display: flex; justify-content: flex-end; align-items: center; gap: 1rem; margin: 0.9rem 0 0; }
+	button:disabled { opacity: 0.45; cursor: not-allowed; }
+	.action-group p { margin: 0.4rem 0 0; }
+	.temp-warning + .action-group, .temp-warning + .table-wrap { margin-top: 1rem; }
+
+	/* raw smartctl output for one action request — a real "what actually
+	   happened" log, not just a pending/done status word. */
+	.action-log {
+		background: var(--bg); border: 1px solid var(--rule); border-radius: 4px;
+		padding: 0.6rem 0.8rem; margin: 0.4rem 0 0; max-height: 240px; overflow: auto;
+		white-space: pre-wrap; word-break: break-word; font-size: 0.78rem; color: var(--text);
+	}
+	details summary { cursor: pointer; display: list-item; min-height: 1.5rem; padding: 0.1rem 0; }
+	details summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+	.temp-normal { color: var(--led-green); }
+	.temp-yellow { color: var(--led-amber); font-weight: bold; }
+	.temp-red { color: var(--led-red); font-weight: bold; }
+	.temp-warning { margin-top: 0.5rem; padding: 0.7rem 1rem; border-radius: 3px; border-left: 3px solid; }
+	.temp-warning.temp-yellow { background: var(--warn-bg-yellow); border-color: var(--led-amber); }
+	.temp-warning.temp-red { background: var(--warn-bg-red); border-color: var(--led-red); }
+
+	.sparkline { display: block; margin: 0.3rem 0; }
+	.trend-val { font-size: 1.1rem; font-weight: 700; }
+
+	.legend { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin: 0.5rem 0 0.8rem; list-style: none; }
+	.legend-item { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--muted); font-size: 0.8rem; }
+	.lbox { display: inline-block; width: 0.7em; height: 0.7em; border-radius: 2px; }
+	.lb-ok { background: var(--led-green); }
+	.lb-warn { background: var(--led-amber); }
+	.lb-bad { background: var(--led-red); }
+
+	.trends-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 1rem; margin-top: 0.5rem; }
+	.trend-card { background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 0.9rem 1.1rem; }
+	.trend-title {
+		margin: 0 0 0.7rem; padding: 0; border: 0; font-size: 0.7rem; color: var(--muted); font-weight: 600;
+		text-transform: uppercase; letter-spacing: 0.08em;
+		font-family: ui-sans-serif, "IBM Plex Sans Condensed", sans-serif;
+	}
+	.trend-card .sparkline { width: 100%; height: auto; }
+
+	/* ---- trend chart data table (per-bar values without a mouse) ---- */
+	.trend-data { margin-top: 0.5rem; }
+	.trend-data .table-wrap { max-height: 16rem; overflow: auto; margin-top: 0.4rem; }
+	.trend-data table { width: 100%; font-size: 0.8rem; }
+	.trend-data th, .trend-data td { padding: 0.3rem 0.5rem; }
+	.trend-unit { font-size: 0.75rem; font-weight: 400; color: var(--muted); }
+	/* ---- end trend chart data table ---- */
+
+	/* KPI stat cards, top of the disk detail page */
+	.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 0.8rem; margin: 1.2rem 0; }
+	.kpi-row dd { margin: 0; }
+	.kpi { background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 0.9rem 1.1rem; }
+	.kpi-label {
+		font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em;
+		font-family: ui-sans-serif, "IBM Plex Sans Condensed", sans-serif; margin-bottom: 0.4rem;
+	}
+	.kpi-val { font-size: 1.5rem; font-weight: 700; line-height: 1; color: var(--text); }
+	.kpi-val.ok { color: var(--led-green); }
+	.kpi-val.warn { color: var(--led-amber); }
+	.kpi-val.bad { color: var(--led-red); }
+	.kpi-val.na { color: var(--muted-2); }
+	.kpi-sub { font-size: 0.72rem; color: var(--muted); margin-top: 0.3rem; }
+
+	/* SMART attribute table: normalized-value progress bar + status dot */
+	.attr-table .attr-id { font-size: 0.7rem; color: var(--muted); margin-right: 0.5rem; }
+	tr.row-warn td { background: var(--warn-bg-yellow); }
+	tr.row-bad td { background: var(--warn-bg-red); }
+	.norm-bar-wrap { display: flex; align-items: center; gap: 0.5rem; }
+	.norm-bar { width: 70px; height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; flex-shrink: 0; }
+	.norm-fill { height: 100%; border-radius: 3px; }
+	.pct-0 { width: 0%; } .pct-5 { width: 5%; } .pct-10 { width: 10%; } .pct-15 { width: 15%; } .pct-20 { width: 20%; } .pct-25 { width: 25%; } .pct-30 { width: 30%; } .pct-35 { width: 35%; } .pct-40 { width: 40%; } .pct-45 { width: 45%; } .pct-50 { width: 50%; } .pct-55 { width: 55%; } .pct-60 { width: 60%; } .pct-65 { width: 65%; } .pct-70 { width: 70%; } .pct-75 { width: 75%; } .pct-80 { width: 80%; } .pct-85 { width: 85%; } .pct-90 { width: 90%; } .pct-95 { width: 95%; } .pct-100 { width: 100%; }
+	.norm-fill.ok { background: var(--led-green); }
+	.norm-fill.warn { background: var(--led-amber); }
+	.norm-fill.bad { background: var(--led-red); }
+	.norm-num { min-width: 2.2em; color: var(--muted); font-size: 0.85em; }
+	.norm-bar.wide { width: 220px; max-width: 100%; }
+	.selftest-progress { margin-top: 0.5rem; max-width: 320px; }
+	.selftest-note { margin: 0.5rem 0 0; }
+	/* two-column "name / value" info table (SCT info): text wraps, row header is a real <th scope="row"> */
+	.kv-table { min-width: 0; }
+	.kv-table th, .kv-table td { white-space: normal; }
+	.kv-table th[scope="row"] { width: 14rem; vertical-align: top; }
+	.topbar .logo { margin-left: 0; }
+	.status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+	.dot-ok { background: var(--led-green); box-shadow: 0 0 4px var(--led-green); }
+	.dot-warn { background: var(--led-amber); box-shadow: 0 0 4px var(--led-amber); }
+	.dot-bad { background: var(--led-red); box-shadow: 0 0 4px var(--led-red); }
+
+	/* drive-bay LED — the signature element on the disk list: a hot-swap
+	   tray indicator, actually glowing via box-shadow bloom, not a dot. */
+	.bay-led {
+		display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+		background: var(--led-green); box-shadow: 0 0 6px 1px var(--led-green);
+		margin-right: 0.5rem; vertical-align: middle;
+	}
+	.bay-led.led-yellow { background: var(--led-amber); box-shadow: 0 0 6px 1px var(--led-amber); }
+	.bay-led.led-red { background: var(--led-red); box-shadow: 0 0 6px 1px var(--led-red); }
+	.bay-led.led-off { background: transparent; border: 2px solid var(--led-off); box-shadow: none; }
+	.bay-label {
+		font-family: ui-sans-serif, "IBM Plex Sans Condensed", sans-serif;
+		font-size: 0.7rem; color: var(--muted); letter-spacing: 0.1em;
+	}
+
+	button, .btn {
+		font-family: inherit; background: var(--panel-2); color: var(--text);
+		border: 1px solid var(--control-border); border-radius: 3px; padding: 0.4rem 0.8rem;
+		cursor: pointer; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em;
+		display: inline-block; line-height: normal;
+	}
+	/* a link that must look like a button (navigates, so it is a real <a>,
+	   not a <button> nested inside one) */
+	.btn { text-decoration: none; min-height: 1.75rem; }
+	.btn:hover { text-decoration: none; }
+	button:hover, .btn:hover { border-color: var(--accent-dim); color: var(--accent); }
+	button:disabled { opacity: 0.4; cursor: not-allowed; }
+	button:disabled:hover { border-color: var(--rule); color: var(--text); }
+	.fail[href], a.fail { color: var(--led-red); }
+	/* destructive controls: red text AND red outline, so they differ from the
+	   neutral buttons by more than a word */
+	button.fail, .btn.fail { color: var(--led-red); border-color: var(--led-red); }
+	button.fail:hover, .btn.fail:hover { background: var(--led-red-bg); color: var(--led-red); border-color: var(--led-red); }
+
+	input, select {
+		font-family: inherit; font-size: 0.9rem;
+		background: var(--panel-2); color: var(--text);
+		border: 1px solid var(--control-border); border-radius: 3px; padding: 0.35rem 0.6rem;
+	}
+	input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+	input[type="number"] { width: 6rem; }
+	input[type="checkbox"] { width: 1.15rem; height: 1.15rem; margin: 0 0.45rem 0 0; vertical-align: middle; accent-color: var(--accent); }
+	/* a form field with a failed validation: border as well as the message */
+	input[aria-invalid="true"] { border-color: var(--led-red); border-width: 2px; }
+	/* auto-refresh control: right under the nav, before the content (WCAG 2.2.1). A collapsed <details>: the one-line
+	   summary carries the current setting and age of the data, the form (select + apply) opens on demand, so on a
+	   phone the page title is the first thing under the nav, not a 150px control panel. */
+	/* auto-refresh control inside footer (compact inline select + apply, no <details>) */
+	.refresh-bar { display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.75rem; color: var(--muted); }
+	.refresh-bar form { margin: 0; display: inline-flex; align-items: center; gap: 0.35rem; }
+	.refresh-bar select { padding: 0.15rem 0.4rem; font-size: 0.72rem; min-height: 1.75rem; }
+	.refresh-bar button { padding: 0.15rem 0.55rem; font-size: 0.72rem; min-height: 1.75rem; }
+	.head-actions { display: inline-flex; align-items: center; gap: 0.75rem; }
+
+	@media (prefers-reduced-motion: no-preference) {
+		.bay-led { transition: box-shadow 0.2s ease; }
+	}
+
+	/* color-mode control in settings: 1-click theme buttons (no apply button, no JS) */
+	.theme-form { margin: 0; display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.78rem; color: var(--muted); }
+	.form-table td.cell-right { text-align: right; }
+	.theme-form button { padding: 0.28rem 0.75rem; font-size: 0.78rem; min-height: 1.9rem; background: var(--panel); border-color: var(--rule); color: var(--muted); }
+	.theme-form button[aria-pressed="true"] { background: var(--info-bg-prefail); border-color: var(--accent); color: var(--text); font-weight: 700; }
+	.btn-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+	.confirm-card {
+		max-width: 34rem; margin: 2.5rem auto;
+		background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 1.5rem;
+	}
+	.confirm-card h1 { margin-bottom: 0.8rem; }
+	.confirm-card .btn-row { justify-content: flex-end; margin-top: 1.2rem; }
+	body.bare-page { min-height: 100vh; display: flex; flex-direction: column; }
+	body.bare-page .page { flex: 1; display: flex; flex-direction: column; width: 100%; }
+	body.bare-page main { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-bottom: 6vh; }
+	body.bare-page .app-footer { justify-content: center; }
+	body.bare-page .footer-meta { margin-left: 0; }
+	.login-card {
+		width: 100%; max-width: 23rem; margin: 0 auto;
+		background: var(--panel); border: 1px solid var(--rule); border-radius: 6px;
+		padding: 1.6rem 1.75rem;
+	}
+	.login-brand {
+		font-family: var(--font-mono); font-size: 0.75rem; font-weight: 700;
+		letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted);
+		margin-bottom: 0.35rem;
+	}
+	.login-card h1 { margin-bottom: 1.1rem; }
+	.login-form { display: flex; flex-direction: column; gap: 0.55rem; }
+	.login-label {
+		font-family: ui-sans-serif, "IBM Plex Sans Condensed", sans-serif;
+		font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em;
+		color: var(--muted);
+	}
+	.login-form input[type="password"] { width: 100%; }
+	.login-form button { margin-top: 0.45rem; width: 100%; }
+	.app-footer {
+		margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--rule);
+		color: var(--muted-2); font-size: 0.75rem;
+		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem 1.5rem;
+	}
+	.footer-stats { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.6rem; color: var(--muted); }
+	.footer-stat { display: inline-flex; align-items: center; gap: 0.38rem; white-space: nowrap; }
+	.footer-sep { color: var(--muted-2); user-select: none; }
+	.footer-meta { margin-left: auto; }
+
+	/* ===== compact (phone) layout =====
+	   Applies to narrow viewports (<= 40rem = 640 CSS px, every portrait phone) and to a coarse-pointer
+	   device that is short (a phone held in landscape, 844x390: wide enough for the desktop grid, far
+	   too short and too finger-driven for it). Desktop and tablet layouts are untouched.
+	   Rules this block guarantees (checked by ui_mobile_test.go and the Playwright audit):
+	   - no horizontal page scroll at 320px (WCAG 1.4.10 Reflow): wide tables become cards;
+	   - controls are 16px+ (iOS Safari zooms the page on focus of any smaller control) and 44px tall (WCAG 2.5.5/2.5.8);
+	   - body text is 16px, help text 14px+, nothing below 12px (WCAG 1.4.4/1.4.12);
+	   - safe-area insets keep text out from under the notch, rounded corners and home indicator. */
+	@media (max-width: 40rem), (max-height: 30rem) and (pointer: coarse) {
+		:root { --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
+		body { font-size: 1rem; line-height: 1.55; }
+		.page { padding: 1rem max(1rem, env(safe-area-inset-right)) calc(2rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left)); }
+		h1 { font-size: 1.35rem; line-height: 1.25; margin-bottom: 0.5rem; }
+		h2 { font-size: 0.875rem; margin: 1.8rem 0 0.6rem; }
+		.muted, .field-note { font-size: 0.9375rem; }
+		.table-wrap { background: none; }
+		.table-wrap:not(.stack) { background:
+			linear-gradient(to right, var(--bg) 30%, transparent) left center / 1.5rem 100% no-repeat local,
+			linear-gradient(to left, var(--bg) 30%, transparent) right center / 1.5rem 100% no-repeat local,
+			linear-gradient(to right, rgba(128, 128, 128, 0.45), transparent) left center / 0.6rem 100% no-repeat scroll,
+			linear-gradient(to left, rgba(128, 128, 128, 0.45), transparent) right center / 0.6rem 100% no-repeat scroll; }
+
+		/* --- header: three page links on the left, logout pushed to the right --- */
+		nav, .topbar { padding-top: 0; padding-bottom: 0; gap: 0.75rem; overflow-x: visible; }
+		.topbar { min-height: 2.75rem; }
+		nav form.logout-form { margin-left: auto; }
+		nav a { justify-content: center; text-align: center; min-height: 2.75rem; padding: 0 0.25rem; font-size: 0.8125rem; letter-spacing: 0.06em; }
+		nav form.logout-form button { min-height: 2.75rem; padding: 0 0.25rem; font-size: 0.8125rem; border: 0; }
+		nav a[aria-current="page"] { border-bottom-width: 3px; }
+
+		/* --- controls: 16px text (no iOS focus-zoom), 44px targets, no double-tap-zoom delay --- */
+		button, .btn, input, select, textarea, summary { font-size: 1rem; touch-action: manipulation; }
+		button, .btn, select, input:not([type="checkbox"]):not([type="hidden"]) { min-height: 2.75rem; }
+		button, .btn { padding: 0.5rem 1rem; }
+		.btn { display: inline-flex; align-items: center; justify-content: center; text-align: center; }
+		input, select { padding: 0.5rem 0.75rem; max-width: 100%; }
+		input[type="number"] { width: 100%; max-width: 14rem; }
+		input[type="checkbox"] { width: 1.75rem; height: 1.75rem; }
+		details summary { padding: 0.6rem 0; min-height: 2.75rem; }
+		.btn-block { width: 100%; }
+		.btn-row > * { flex: 1 1 9rem; }
+		.btn-help { display: grid; gap: 0.5rem; }
+		.btn-help button { width: 100%; }
+		.pager { justify-content: space-between; font-size: 1rem; }
+		.pager a { min-height: 2.75rem; padding: 0 0.75rem; }
+
+		/* --- refresh bar and footer: one 44px summary line, stacked controls in a grid --- */
+		.refresh-bar { width: 100%; justify-content: center; font-size: 0.875rem; }
+		.refresh-bar form { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.5rem; width: 100%; }
+		.refresh-bar select, .refresh-bar button { font-size: 1rem; min-height: 2.75rem; padding: 0.5rem 0.75rem; }
+		nav .theme-form { grid-row: 3; grid-column: 1 / -1; margin: 0; padding: 0.45rem 0 0.6rem; border-top: 1px solid var(--rule); }
+		.theme-form { display: grid; grid-template-columns: auto repeat(3, minmax(0, 1fr)); gap: 0.4rem; justify-content: stretch; text-align: center; }
+		.theme-form select, .theme-form button { font-size: 1rem; min-height: 2.75rem; padding: 0.5rem 0.75rem; }
+		.app-footer { font-size: 0.875rem; margin-top: 2rem; justify-content: center; text-align: center; }
+		.footer-meta { margin-left: 0; }
+
+		.breadcrumb-back { min-height: 2.75rem; font-size: 0.875rem; }
+		.spec-item { flex: 1 1 10rem; border-right: none; border-bottom: 1px solid var(--rule); padding: 0.6rem 0.9rem; }
+		.spec-item:last-child { border-bottom: none; }
+		.drive-info-extra { padding: 0.6rem 0.9rem; }
+		.spec-item.spec-id { max-width: 100%; flex: 1 1 12rem; }
+		.spec-val.ellipsis { white-space: normal; overflow-wrap: anywhere; }
+		/* --- navigation chips and action groups: equal-width grid, never ragged rows --- */
+		.subnav { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 0.4rem; border-bottom: 1px solid var(--rule); padding-bottom: 0.4rem; }
+		.subnav a { display: flex; align-items: center; justify-content: center; text-align: center; min-height: 2.75rem; font-size: 0.875rem; margin-bottom: 0; }
+		.action-group { padding: 0.9rem; display: grid; gap: 0.6rem; }
+		.action-group .group-title { font-size: 0.8125rem; margin: 0; }
+		.action-group form { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.5rem; margin: 0; }
+		.action-group form.block { grid-template-columns: 1fr; margin: 0; }
+		.action-group button, .action-group .btn { margin: 0; }
+		.action-group p { margin: 0; }
+		.action-group label { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; }
+
+		/* --- small caps labels, bumped to a readable floor --- */
+		th, .trend-title, .kpi-label, .bay-label, .attr-table .attr-id, .trend-unit, .action-group .group-title { font-size: 0.8125rem; }
+		.kpi-sub, .legend-item, .badge, .state-note, .action-log { font-size: 0.875rem; }
+		.legend { gap: 0.4rem 1rem; }
+
+		/* --- stat cards and charts: two KPIs per row, one chart per row --- */
+		.kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; margin: 1rem 0; }
+		.kpi { padding: 0.7rem 0.8rem; }
+		.kpi-val { font-size: 1.4rem; overflow-wrap: anywhere; }
+		.trends-grid { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+		.trend-card { padding: 0.8rem; }
+		.trend-data .table-wrap { max-height: 14rem; }
+		.trend-data table { font-size: 0.875rem; }
+		.trend-data th, .trend-data td { padding: 0.4rem 0.5rem; }
+		.temp-warning { padding: 0.7rem 0.8rem; }
+		.selftest-progress { max-width: none; }
+		.norm-bar.wide { width: auto; flex: 1 1 auto; min-width: 0; }
+
+		/* --- data tables become one card per row (real <table> markup and ARIA roles stay in the DOM) ---
+		   A display change drops native table semantics in WebKit/Blink, which is why every cell carries an
+		   explicit role in the templates. The visually hidden header row is still read by assistive tech. */
+		.table-wrap.stack { overflow-x: visible; }
+		.stack table, .stack tbody { display: block; width: 100%; min-width: 0; margin: 0; }
+		.stack tr:has(> th[scope="col"]) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); padding: 0; border: 0; }
+		.backups-table td:first-child { white-space: normal; }
+		.backups-table td:nth-child(3) { padding-left: 0; }
+		.form-table td.cell-right { text-align: left; }
+		.stack tr { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; padding: 0.8rem 0; border-bottom: 1px solid var(--rule); }
+		.stack td, .stack th[scope="row"] {
+			display: block; flex: 1 1 7rem; min-width: 0; max-width: none; padding: 0; border: 0; background: none;
+			white-space: normal; overflow-wrap: anywhere; text-align: left;
+		}
+		.page-head { align-items: flex-start; }
+		.disk-sub { white-space: normal; overflow-wrap: anywhere; }
+		.stack td.ellipsis, .stack td.ellipsis > a:not(.btn), .stack .id-head, .stack .id-tail { max-width: 100%; overflow: visible; white-space: normal; overflow-wrap: anywhere; display: inline; }
+		.stack th.num, .stack td.num { text-align: left; }
+		.stack.dense td { flex-basis: 4.5rem; }
+		.stack td.full, .stack td[colspan], .stack th[scope="row"] { flex-basis: 100%; }
+		.stack th[scope="row"] { font-weight: 600; }
+		.stack td.narrow { flex: 1 1 6rem; }
+		.attr-table td[data-label="raw value"] { flex: 1 1 4rem; }
+		.attr-table td[data-label="normalized"] { flex: 2 1 8rem; }
+		.stack td.inline { flex: 0 0 auto; margin: 0; order: -3; }
+		.stack td.inline.grow { flex: 1 1 auto; }
+		.stack td[data-label]::before { content: attr(data-label); display: block; font-size: 0.8125rem; color: var(--muted); letter-spacing: 0.02em; }
+		.stack td.card-head::before, .stack td.inline::before { content: none; }
+		.stack td.card-head { font-weight: 600; }
+		.stack td.mono { font-size: 0.9375rem; }
+		.stack td a:not(.btn) { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0; }
+		.stack td.actions { display: flex; gap: 0.5rem; }
+		.stack td.actions .btn { flex: 1 1 0; margin: 0; }
+		.stack tr.row-warn { background: var(--warn-bg-yellow); }
+		.stack tr.row-bad { background: var(--warn-bg-red); }
+		.stack tr.prefail { background: var(--info-bg-prefail); }
+		.stack tr.row-warn td, .stack tr.row-bad td, .stack tr.prefail td { background: none; }
+		.stack tr.row-warn, .stack tr.row-bad { padding-left: 0.6rem; padding-right: 0.6rem; }
+		.stack input, .stack select { width: 100%; max-width: none; }
+		.stack .norm-bar { width: auto; flex: 1 1 auto; min-width: 3rem; }
+		.stack .norm-num { min-width: 2.5em; text-align: right; }
+		/* disk list card: bay LED + bay number first, then the model as the card title, then the (long) id */
+		.stack td.disk-model { order: -2; flex-basis: 100%; font-size: 1.0625rem; }
+		.stack td.disk-id { order: -1; flex-basis: 100%; }
+		.stack td.disk-id a { font-size: 0.9375rem; }
+		/* weekly summary: each tracked attribute is its own label/value line */
+		.weekly-attrs { white-space: normal; }
+		.weekly-attr { display: flex; justify-content: space-between; gap: 1rem; margin: 0; padding: 0.3rem 0; border-top: 1px dotted var(--rule); }
+		.weekly-attr .muted { overflow-wrap: anywhere; }
+		.stack .action-log { max-height: 14rem; }
+
+		/* --- label/input forms: label above a full-width control (WCAG 1.4.10), two short values side by side --- */
+		.kv-table, .kv-table tbody, .kv-table tr, .kv-table th, .kv-table td { display: block; width: 100%; }
+		.kv-table th[scope="row"] { width: 100%; padding-bottom: 0; border-bottom: 0; }
+		.form-table { min-width: 0; }
+		.form-table, .form-table tbody, .form-table tr, .form-table th, .form-table td { display: block; width: 100%; }
+		.form-table th, .form-table td { white-space: normal; border-bottom: 0; padding: 0.2rem 0; }
+		.form-table th[scope="row"] { font-weight: 600; }
+		.form-table tr { border-bottom: 1px solid var(--rule); padding: 0.6rem 0; }
+		.form-table input:not([type="checkbox"]), .form-table select { width: 100%; max-width: 100%; }
+		.form-table input[type="number"] { max-width: 14rem; }
+	}
+
+	/* Windows high-contrast / forced-colors mode strips background colors, which
+	   would erase the LEDs, status dots, bar fills and legend swatches; keep them. */
+	@media (forced-colors: active) {
+		.bay-led, .status-dot, .norm-fill, .lbox, .sparkline rect { forced-color-adjust: none; }
+		.norm-bar { border: 1px solid CanvasText; }
+	}
+</style>
+</head>
+<body{{if .Bare}} class="bare-page"{{end}}>
+<a class="skip-link" href="#main">skip to main content</a>
+{{if not .Bare}}<nav aria-label="main"><a href="/"{{if eq .Nav "disks"}} aria-current="page"{{end}}>disks</a><a href="/backups"{{if eq .Nav "backups"}} aria-current="page"{{end}}>backups</a><a href="/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}>settings</a><form class="logout-form" method="post" action="/logout"><button type="submit">logout</button></form></nav>{{end}}
+<div class="page">
+<main id="main" tabindex="-1">
+{{template "content" .}}
+</main>
+<footer class="app-footer">
+{{if not .Bare}}
+<div class="footer-stats" aria-label="system status">
+	<span class="footer-stat"><span class="status-dot dot-ok" aria-hidden="true"></span> server {{.System.ServerRSSBytes | bytesToHumanU}}</span>
+	<span class="footer-sep" aria-hidden="true">&middot;</span>
+	<span class="footer-stat">{{if .System.CollectorRSSBytes}}<span class="status-dot dot-ok" aria-hidden="true"></span> collector {{derefUint64 .System.CollectorRSSBytes | bytesToHumanU}}{{else}}<span class="status-dot dot-bad" aria-hidden="true"></span> collector unreachable{{end}}</span>
+	{{if .System.DBSizeBytes}}<span class="footer-sep" aria-hidden="true">&middot;</span><span class="footer-stat">DB {{.System.DBSizeBytes | bytesToHumanU}}</span>{{end}}
+</div>
+{{end}}
+{{if not .NoRefresh}}
+<div class="refresh-bar" role="region" aria-label="auto-refresh">
+<form method="post" action="/prefs/auto-refresh">
+	<input type="hidden" name="next" value="{{.CurrentURL}}">
+	<label for="refresh-choice">refresh</label>
+	<select name="refresh" id="refresh-choice">{{range .RefreshChoices}}<option value="{{.Value}}"{{if eq .Value $.RefreshSelected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+	<button type="submit">apply</button>
+</form>
+<span class="sr-only">{{if .AutoRefresh}}this page reloads every {{.RefreshSeconds}} seconds{{if .RefreshFast}} while a self-test runs{{end}}{{else}}auto-refresh is paused{{end}}</span>
+<span class="muted mono">&middot; last updated {{.UpdatedAt}}</span>
+</div>
+{{end}}
+<span class="footer-meta">raymontool &middot; {{appVersion}} &middot; Powered by Berkay Raifov</span>
+</footer>
+</div>
+</body>
+</html>
+{{end}}
+
+{{define "theme_form"}}<form class="theme-form" method="post" action="/prefs/theme" role="group" aria-label="theme"><input type="hidden" name="next" value="{{.CurrentURL}}">{{range .ThemeChoices}}<button type="submit" name="theme" value="{{.Value}}" aria-pressed="{{if eq .Value $.ThemeSelected}}true{{else}}false{{end}}">{{.Label}}</button>{{end}}</form>{{end}}
+
+{{define "disk_header"}}
+<a href="/" class="breadcrumb-back">&larr; disks</a>
+<div class="disk-title-row">
+	<h1>{{.Disk.DiskID}}</h1>
+	<div class="disk-badges">
+		{{if not .Disk.HasReading}}<span class="badge na badge-up health-badge">no data</span>
+		{{else if .Disk.LatestSmartPassed}}<span class="badge pass health-badge">PASSED</span>
+		{{else}}<span class="badge fail health-badge">FAILED</span>{{end}}
+		{{if .Disk.PowerMode}}<span class="badge na power-badge"><span class="power-dot {{.Disk.PowerModeClass}}" aria-hidden="true"></span>{{.Disk.PowerMode}}</span>{{end}}
+	</div>
+</div>
+<div class="subnav" role="group" aria-label="disk pages">
+	<a href="/disks/{{.Disk.DiskID}}"{{if eq .Tab "overview"}} aria-current="true"{{end}}>overview</a>
+	<a href="/disks/{{.Disk.DiskID}}/history"{{if eq .Tab "history"}} aria-current="true"{{end}}>recent readings</a>
+	<a href="/disks/{{.Disk.DiskID}}/weekly"{{if eq .Tab "weekly"}} aria-current="true"{{end}}>weekly summary</a>
+	<a href="/disks/{{.Disk.DiskID}}/logs"{{if eq .Tab "logs"}} aria-current="true"{{end}}>logs</a>
+	<a href="/disks/{{.Disk.DiskID}}/actions"{{if eq .Tab "actions"}} aria-current="true"{{end}}>actions{{if .PendingCount}} ({{.PendingCount}} pending){{end}}</a>
+</div>
+{{end}}
+
+{{/* Shared prev/next control for any paginated list — takes an
+     httpserver.pageInfo (see pagination.go). Plain <a> links (Prev/Next
+     hrefs are pre-built full paths+query string), no JS, matching every
+     other navigation control on this site. Renders nothing if there's
+     only one page in either direction. */}}
+{{define "pager"}}
+{{if or .HasPrev .HasNext .Sizes}}
+<div class="pager">
+	<span class="muted" aria-current="page">{{if .ShowRange}}{{.ShowRange}} &middot; {{end}}page {{.Page}}</span>
+	<div class="pager-right">
+		{{if .Sizes}}
+		<div class="pager-sizes" role="group" aria-label="rows per page">
+			<span class="muted pager-sizes-label">rows</span>
+			{{range .Sizes}}<a class="btn{{if .Active}} btn-active{{end}}" href="{{.Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Size}}</a>{{end}}
+		</div>
+		{{end}}
+		{{if or .HasPrev .HasNext}}
+		<div class="pager-controls">
+			{{if .HasPrev}}<a class="btn" href="{{.PrevHref}}">&larr; prev</a>{{else}}<span class="btn pager-disabled" aria-disabled="true">&larr; prev</span>{{end}}
+			{{if .HasNext}}<a class="btn" href="{{.NextHref}}">next &rarr;</a>{{else}}<span class="btn pager-disabled" aria-disabled="true">next &rarr;</span>{{end}}
+		</div>
+		{{end}}
+	</div>
+</div>
+{{end}}
+{{end}}
