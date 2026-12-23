@@ -1,0 +1,3 @@
+dist/
+# a plain "go build" in this folder
+/raymontool-agent

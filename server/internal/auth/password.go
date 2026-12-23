@@ -95,21 +95,39 @@ func HashPassword(password string) (string, error) {
 // happen outside manual DB edits) is treated as "does not match" rather
 // than a panic/error — a corrupt credential must never fail open.
 func VerifyPassword(password, encoded string) bool {
+	iter, salt, want, ok := parseHash(encoded)
+	if !ok {
+		return false
+	}
+	got := pbkdf2([]byte(password), salt, iter, len(want))
+	return subtle.ConstantTimeCompare(got, want) == 1
+}
+
+// ValidHash reports whether encoded is a stored value some password can match.
+//
+// why: lets a failed login tell a corrupt stored hash from a wrong password.
+func ValidHash(encoded string) bool {
+	_, _, _, ok := parseHash(encoded)
+	return ok
+}
+
+// parseHash splits a value made by HashPassword.
+func parseHash(encoded string) (iter int, salt, want []byte, ok bool) {
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 4 || parts[0] != "pbkdf2-sha256" {
-		return false
+		return 0, nil, nil, false
 	}
 	iter, err := strconv.Atoi(parts[1])
 	if err != nil || iter <= 0 {
-		return false
+		return 0, nil, nil, false
 	}
-	salt, err := base64.RawStdEncoding.DecodeString(parts[2])
+	salt, err = base64.RawStdEncoding.DecodeString(parts[2])
 	if err != nil {
-		return false
+		return 0, nil, nil, false
 	}
-	want, err := base64.RawStdEncoding.DecodeString(parts[3])
+	want, err = base64.RawStdEncoding.DecodeString(parts[3])
 	if err != nil {
-		return false
+		return 0, nil, nil, false
 	}
 	// note: an empty salt or an empty expected hash is rejected up front.
 	// why: HashPassword never produces either. With an empty expected hash,
@@ -118,10 +136,9 @@ func VerifyPassword(password, encoded string) bool {
 	// would accept EVERY password — exactly the fail-open this function's
 	// contract forbids.
 	if len(salt) == 0 || len(want) == 0 {
-		return false
+		return 0, nil, nil, false
 	}
-	got := pbkdf2([]byte(password), salt, iter, len(want))
-	return subtle.ConstantTimeCompare(got, want) == 1
+	return iter, salt, want, true
 }
 
 // NewSessionToken returns a fresh 32-byte crypto/rand value, base64-encoded,

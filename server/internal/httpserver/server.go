@@ -10,9 +10,13 @@ import (
 	"html/template"
 	"io/fs"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	"raymontool/internal/fleet"
+	"raymontool/internal/hostmetrics"
 	"raymontool/internal/lib"
 	"raymontool/internal/sharedauth"
 	"raymontool/internal/store"
@@ -57,17 +61,31 @@ func formatCommaInt(n int64) string {
 	return b.String()
 }
 
+// localDisksPath is the disk list of the server raymontool runs on.
+const localDisksPath = "/systems/local"
+
 var funcMap = template.FuncMap{
 	"bytesToHuman":    bytesToHuman,
 	"bytesToHumanU":   bytesToHumanUint64,
 	"unixToTime":      func(ts int64) string { return time.Unix(ts, 0).UTC().Format("2006-01-02 15:04 UTC") },
 	"unixToTimeShort": func(ts int64) string { return time.Unix(ts, 0).UTC().Format("2006-01-02 15:04") },
 	"shortDiskID": func(s string) string {
+		// note: the "s<id>-" of a remote disk is bookkeeping, not part of its name.
+		s = fleet.BaseName(s)
 		r := []rune(s)
 		if len(r) <= 28 {
 			return s
 		}
 		return string(r[:16]) + "…" + string(r[len(r)-9:])
+	},
+	// pathEscape makes a disk ID one URL path segment, see diskPath.
+	"pathEscape": url.PathEscape,
+	// systemHref is the disk list a disk belongs to.
+	"systemHref": func(diskID string) string {
+		if id := fleet.SystemID(diskID); id != 0 {
+			return "/systems/" + strconv.FormatInt(id, 10)
+		}
+		return localDisksPath
 	},
 	"gtZero": func(p *int64) bool { return p != nil && *p > 0 },
 	"formatInt": func(p *int64) string {
@@ -77,24 +95,14 @@ var funcMap = template.FuncMap{
 		return formatCommaInt(*p)
 	},
 	"formatIntVal": formatCommaInt,
+	// note: "" for no reading and for the normal range.
+	// why: history cells are only colored when the temperature needs attention.
 	"tempClassFor": func(d *store.DiskSummary, celsius int64) string {
 		if d == nil || celsius == 0 {
 			return ""
 		}
-		if d.Protocol == "NVMe" {
-			if celsius >= 75 {
-				return "temp-red"
-			}
-			if celsius >= 60 {
-				return "temp-yellow"
-			}
-			return ""
-		}
-		if celsius >= 55 {
-			return "temp-red"
-		}
-		if celsius >= 45 {
-			return "temp-yellow"
+		if level := store.TempLevel(d.Protocol, celsius, d.Thresholds); level != "normal" {
+			return "temp-" + level
 		}
 		return ""
 	},
@@ -156,8 +164,12 @@ var funcMap = template.FuncMap{
 		}
 		return (i + 2) / 5 * 5
 	},
-	"sparklineFor": func(readings []store.ReadingRow, attrID int, title, unit string) Sparkline {
-		return sparkline(attrSeries(readings, attrID), title, unit, 280, 56)
+	"sparklineFor": func(d *store.DiskSummary, readings []store.ReadingRow, attrID int, title, unit string) Sparkline {
+		chart := sparkline(attrSeries(readings, attrID), title, unit, 280, 56)
+		if attrID == store.AttrTemperature {
+			chart.markRed(d)
+		}
+		return chart
 	},
 	// attrOK/attrRaw split what used to be one "attr" func returning
 	// template.HTML: the "missing" case's <span class="na"> markup now
@@ -251,6 +263,16 @@ type Server struct {
 	dataDir string                        // collector output dir, needed only for the post-refresh-now re-ingest
 	pages   map[string]*template.Template // page name -> {base.html + that page's content.html}, kept separate because every page's content block is named "content"
 	setup   *setupGate                    // first-run setup gate (one-time code), see setup_gate.go
+	// agent is the agent listener's identity; nil when there is no such listener (tests).
+	// Set once before serving, read-only afterwards.
+	agent *fleet.Identity
+	// agents is the agent listener's handler; nil when there is no such listener.
+	// Set once before serving.
+	agents *fleet.Receiver
+	// host reads this server's own load; nil shows dashes. Set once before serving.
+	host *hostmetrics.Sampler
+	// logged rate limits log lines a request flood would repeat.
+	logged lib.LogGate
 }
 
 // DefaultWriteTimeout is the http.Server WriteTimeout for ordinary pages.
@@ -294,7 +316,7 @@ func (s *Server) extendWriteDeadline(w http.ResponseWriter) {
 func New(db *store.DB, dataDir, version string) (*Server, error) {
 	funcs := template.FuncMap{"appVersion": func() string { return version }}
 	pages := map[string]*template.Template{}
-	for _, page := range []string{"index", "disk", "weekly", "settings", "confirm", "logs", "history", "status", "actions", "backups", "setup", "login", "error"} {
+	for _, page := range []string{"index", "disk", "weekly", "settings", "confirm", "logs", "history", "status", "actions", "backups", "setup", "login", "error", "systems"} {
 		t, err := template.New("").Funcs(funcMap).Funcs(funcs).ParseFS(templateFS, "templates/base.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, fmt.Errorf("httpserver: parse %s template: %w", page, err)
@@ -318,7 +340,17 @@ func New(db *store.DB, dataDir, version string) (*Server, error) {
 // body-size limit wrapper.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", s.handleIndex)
+	// note: the entry page is the systems list; this server's disks are one row of it.
+	mux.Handle("GET /{$}", http.RedirectHandler("/systems", http.StatusSeeOther))
+	mux.HandleFunc("GET /systems/local", s.handleIndex)
+	mux.HandleFunc("GET /copy.js", handleCopyScript)
+	mux.HandleFunc("GET /systems", s.handleSystems)
+	mux.HandleFunc("GET /systems/new", s.handleNewSystem)
+	mux.HandleFunc("POST /systems", requireSameOrigin(s.handleAddSystem))
+	mux.HandleFunc("GET /systems/{id}", s.handleSystem)
+	mux.HandleFunc("POST /systems/{id}/refresh", requireSameOrigin(s.handleRefreshSystem))
+	mux.HandleFunc("POST /systems/{id}/delete", requireSameOrigin(s.handleRemoveSystem))
+	mux.HandleFunc("GET /agent/ca.crt", s.handleAgentCert)
 	mux.HandleFunc("GET /disks/{id}", s.handleDisk)
 	mux.HandleFunc("GET /disks/{id}/weekly", s.handleWeekly)
 	mux.HandleFunc("GET /disks/{id}/logs", s.handleDiskLogs)
@@ -350,6 +382,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /backups/{kind}/{name}/delete/confirm", s.handleDeleteBackupConfirm)
 	mux.HandleFunc("POST /backups/{kind}/{name}/delete", requireSameOrigin(s.handleDeleteBackup))
 	mux.HandleFunc("GET /favicon.svg", handleFavicon)
+	for path := range pwaAssets {
+		mux.HandleFunc("GET "+path, handlePWAAsset)
+	}
 	mux.HandleFunc("GET /disks/{id}/actions", s.handleDiskActions)
 	mux.HandleFunc("GET /disks/{id}/actions/confirm", s.handleActionConfirm)
 	mux.HandleFunc("POST /disks/{id}/actions", requireSameOrigin(s.handleEnqueueAction))
@@ -429,22 +464,27 @@ var barePages = map[string]bool{
 // navSection maps a request path to the top-nav entry that should carry
 // aria-current="page" ("" = none).
 //
-// note: any /disks/... page belongs to the "disks" entry.
+// note: any /disks/... page belongs to the "systems" entry, its only way in.
 // why: screen-reader and low-vision users need the current location marked
 // by something other than color (WCAG 2.4.8 / 1.4.1).
+//
+// note: if-chain, not a switch with expression cases.
+// why: Go's coverage tool does not instrument case expressions, so their
+// mutants would be reported as not covered.
 func navSection(path string) string {
-	switch {
-	case path == "/" || strings.HasPrefix(path, "/disks/"):
-		return "disks"
-	case path == "/status":
-		return "status"
-	case strings.HasPrefix(path, "/backups"):
-		return "backups"
-	case path == "/settings":
-		return "settings"
-	default:
-		return ""
+	if strings.HasPrefix(path, "/disks/") || strings.HasPrefix(path, "/systems") {
+		return "systems"
 	}
+	if path == "/status" {
+		return "status"
+	}
+	if strings.HasPrefix(path, "/backups") {
+		return "backups"
+	}
+	if path == "/settings" {
+		return "settings"
+	}
+	return ""
 }
 
 // render executes page with data, after filling data's embedded chrome.
@@ -455,6 +495,11 @@ func navSection(path string) string {
 // why: a method (not a generic func) keeps s.render a Server method; the
 // interface gives render access to the chrome fields of every view.
 func (s *Server) render(w http.ResponseWriter, r *http.Request, page string, data pageData) {
+	s.renderStatus(w, r, page, http.StatusOK, data)
+}
+
+// renderStatus is render with an explicit status, written only after the template succeeded.
+func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, page string, status int, data pageData) {
 	t, ok := s.pages[page]
 	if !ok {
 		err := fmt.Errorf("unknown page %q", page)
@@ -479,6 +524,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, page string, dat
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
 	if _, err := w.Write(minifyHTML(buf.Bytes())); err != nil {
 		// Response already has a 200 status by this point (WriteHeader is
 		// implicit on the first Write) — nothing left to do but note it

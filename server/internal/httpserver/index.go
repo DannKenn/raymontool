@@ -4,10 +4,13 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
+	"raymontool/internal/fleet"
 	"raymontool/internal/ingest"
 	"raymontool/internal/lib"
+	"raymontool/internal/store"
 	"raymontool/internal/sysinfo"
 )
 
@@ -34,6 +37,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// note: this page is this server's own disks; remote ones are under /systems/{id}.
+	// why: their names collide across machines and nothing here says whose they are.
+	disks = slices.DeleteFunc(disks, func(d store.DiskSummary) bool { return fleet.IsRemote(d.DiskID) })
 	hasAnyDiskSpace := false
 	failedCount := 0
 	staleCount := 0
@@ -41,7 +47,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		if disks[i].TotalBytes != nil || disks[i].NoFilesystem {
 			hasAnyDiskSpace = true
 		}
-		if disks[i].HasReading && !disks[i].LatestSmartPassed {
+		if disks[i].SmartFailed() {
 			failedCount++
 		}
 		if disks[i].HasReading && disks[i].IsStale() {
@@ -125,7 +131,7 @@ func (s *Server) handleRefreshNow(w http.ResponseWriter, r *http.Request) {
 	if err := triggerCollectorNow(ctx); err != nil {
 		s.db.Logger().Error("httpserver: refresh now", "err", err)
 		lib.ReportError(ctx, "httpserver: refresh now", err)
-		http.Redirect(w, r, "/?refresh_failed="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		http.Redirect(w, r, localDisksPath+"?refresh_failed="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 		return
 	}
 
@@ -135,5 +141,5 @@ func (s *Server) handleRefreshNow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.db.Logger().Info("httpserver: refresh now completed")
-	http.Redirect(w, r, "/?refreshed=1", http.StatusSeeOther)
+	http.Redirect(w, r, localDisksPath+"?refreshed=1", http.StatusSeeOther)
 }

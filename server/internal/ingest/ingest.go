@@ -5,6 +5,7 @@ package ingest
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -31,14 +32,15 @@ import (
 // whole scan.
 var readDir = os.ReadDir
 
-// errBadSnapshot marks a failure caused by the snapshot file's own name or
+// ErrBadSnapshot marks a failure caused by the snapshot's own file name or
 // content (not a timestamp, not parseable SMART JSON) as opposed to a
 // transient store/IO failure.
 //
-// note: matched with errors.Is; wrapped with %w by ingestFile.
-// why: only content errors are stable until the file changes, so only they
-// may be reported once per file version; DB/IO errors must keep reporting.
-var errBadSnapshot = errors.New("bad snapshot file")
+// note: matched with errors.Is; wrapped with %w by ingestFile and Snapshot.
+// why: only content errors are stable until the document changes, so only they
+// may be reported once per file version, or skipped in an agent's report;
+// DB/IO errors must keep reporting and be retried.
+var ErrBadSnapshot = errors.New("bad snapshot file")
 
 // badFileKey identifies one version of one unparseable file.
 type badFileKey struct {
@@ -60,6 +62,13 @@ var (
 	reportedBadMu sync.Mutex
 	reportedBad   = map[badFileKey]struct{}{}
 )
+
+// agentNoData remembers the agents' disks already logged as having no device
+// data; a disk is forgotten once it delivers a reading.
+//
+// why: Snapshot is called once per report, so a per-call memory would log the
+// same disk every time.
+var agentNoData lib.LogGate
 
 // Scan walks dataDir/<disk-id>/<timestamp>.json and ingests every file.
 // InsertReading is idempotent on (disk_id, collected_at), so re-scanning
@@ -87,9 +96,9 @@ func Scan(db *store.DB, dataDir string) error {
 	// JSON snapshots every tick previously re-logged the identical warning
 	// once per FILE, every tick, for as long as raw_json_retention_days
 	// keeps them around — confirmed live, hundreds of duplicate lines per
-	// scan for one undetectable eMMC boot device. warnedNoDeviceData caps
-	// that at one warning per disk per Scan() call.
-	warnedNoDeviceData := map[string]bool{}
+	// scan for one undetectable eMMC boot device. noData caps that at one
+	// warning per disk per Scan() call.
+	var noData lib.LogGate
 
 	reportedBadMu.Lock()
 	prevBad := reportedBad
@@ -143,7 +152,7 @@ func Scan(db *store.DB, dataDir string) error {
 			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
 				continue
 			}
-			snap, err := ingestFile(db, diskID, diskRoot, f.Name(), floor, warnedNoDeviceData)
+			snap, err := ingestFile(db, diskID, diskRoot, f.Name(), floor, &noData)
 			if err != nil {
 				reportFileError(diskRoot, diskID, f.Name(), err, prevBad, nextBad)
 				continue
@@ -161,7 +170,7 @@ func Scan(db *store.DB, dataDir string) error {
 		// every scan; evaluating the newest one still retries a failed
 		// delivery on the next scan and never fires twice for one failure.
 		if newest != nil {
-			if err := alertOnSmartFailure(db, newest.diskRowID, diskID, newest.report); err != nil {
+			if err := alertOnSmartFailure(context.Background(), db, newest.diskRowID, diskID, newest.report); err != nil {
 				lib.ReportError(context.Background(), "ingest: smart alert", err)
 			}
 		}
@@ -203,7 +212,7 @@ type snapshot struct {
 // why: a rewritten file has a new mtime and deserves a fresh report.
 func reportFileError(diskRoot *os.Root, diskID, name string, err error, prev, next map[badFileKey]struct{}) {
 	wrapped := fmt.Errorf("%s/%s: %w", diskID, name, err)
-	if errors.Is(err, errBadSnapshot) {
+	if errors.Is(err, ErrBadSnapshot) {
 		if fi, statErr := diskRoot.Stat(name); statErr == nil {
 			key := badFileKey{path: diskID + "/" + name, mtime: fi.ModTime()}
 			next[key] = struct{}{}
@@ -224,11 +233,11 @@ func reportFileError(diskRoot *os.Root, diskID, name string, err error, prev, ne
 // directory boundary at the kernel level — no path-traversal or symlink
 // escape is possible regardless of what filename contains, making the old
 // string-prefix safeJoin check unnecessary here.
-func ingestFile(db *store.DB, diskID string, diskRoot *os.Root, filename string, floor int64, warnedNoDeviceData map[string]bool) (*snapshot, error) {
+func ingestFile(db *store.DB, diskID string, diskRoot *os.Root, filename string, floor int64, noData *lib.LogGate) (*snapshot, error) {
 	tsStr := strings.TrimSuffix(filename, ".json")
 	collectedAt, err := strconv.ParseInt(tsStr, 10, 64)
 	if err != nil {
-		return nil, fmt.Errorf("filename %q is not a unix timestamp: %w: %w", tsStr, errBadSnapshot, err)
+		return nil, fmt.Errorf("filename %q is not a unix timestamp: %w: %w", tsStr, ErrBadSnapshot, err)
 	}
 	if collectedAt < floor {
 		return nil, nil
@@ -238,10 +247,57 @@ func ingestFile(db *store.DB, diskID string, diskRoot *os.Root, filename string,
 	if err != nil {
 		return nil, fmt.Errorf("read: %w", err)
 	}
+	return storeSnapshot(db, diskID, collectedAt, data, filepath.Join(diskRoot.Name(), filename), noData)
+}
 
+// Snapshot ingests one smartctl JSON document that did not come from the data
+// directory (a remote agent's). stored is false for a document that was left
+// out: older than the retention floor or without device data. It sends no
+// alert; see Alert.
+func Snapshot(db *store.DB, diskID string, collectedAt int64, data []byte) (stored bool, err error) {
+	floor, err := db.ReadingsFloor(diskID)
+	if err != nil {
+		return false, fmt.Errorf("readings floor: %w", err)
+	}
+	if collectedAt < floor {
+		return false, nil
+	}
+	snap, err := storeSnapshot(db, diskID, collectedAt, data, "", &agentNoData)
+	if snap != nil {
+		agentNoData.Clear(diskID)
+	}
+	return snap != nil, err
+}
+
+// Alert sends or resets the SMART failure alert of one disk according to its
+// newest stored reading. A disk without one is left alone. Cancelling ctx
+// aborts a delivery.
+//
+// why: judged on what is stored, a late or resent old reading cannot alert
+// again.
+func Alert(ctx context.Context, db *store.DB, diskID string) error {
+	disk, err := db.GetDisk(diskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // note: removed meanwhile, or nothing was stored.
+	}
+	if err != nil {
+		// note: %w keeps the database error inspectable.
+		return fmt.Errorf("find disk: %w", err)
+	}
+	if !disk.HasReading {
+		return nil
+	}
+	report := &smart.Report{ModelName: disk.Model}
+	report.SmartStatus = smart.Status{Passed: disk.LatestSmartPassed, Unknown: disk.LatestSmartUnknown}
+	return alertOnSmartFailure(ctx, db, disk.ID, diskID, report)
+}
+
+// storeSnapshot parses one snapshot and upserts it; rawPath is where the
+// document is kept, "" if nowhere.
+func storeSnapshot(db *store.DB, diskID string, collectedAt int64, data []byte, rawPath string, noData *lib.LogGate) (*snapshot, error) {
 	report, err := smart.Parse(data)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errBadSnapshot, err)
+		return nil, fmt.Errorf("%w: %w", ErrBadSnapshot, err)
 	}
 
 	// smartctl couldn't identify the device at all (confirmed live: an
@@ -252,11 +308,20 @@ func ingestFile(db *store.DB, diskID string, diskRoot *os.Root, filename string,
 	// misleading UI entry, not a real health signal. Skip it instead of
 	// inserting a hollow row.
 	if report.ModelName == "" {
-		if !warnedNoDeviceData[diskID] {
-			for _, m := range report.Smartctl.Messages {
-				db.Logger().Warn("ingest: skipping, no device data", "disk", diskID, "message", m.String)
+		// A disk skipped because it sleeps (-n) is alive: keep it current
+		// without storing a reading. An unknown one still falls through.
+		if skippedAsleep(report) {
+			msg, severity := smartctlMessage(report)
+			known, err := db.MarkDiskAsleep(diskID, derivePowerMode(report), msg, severity, collectedAt)
+			if err != nil || known {
+				return nil, err
 			}
-			warnedNoDeviceData[diskID] = true
+		}
+		// note: one line even without any smartctl message.
+		// why: a document such as {} would otherwise vanish without a trace.
+		if noData.First(diskID) {
+			message, _ := smartctlMessage(report)
+			db.Logger().Warn("ingest: skipping, no device data", "disk", diskID, "exit_status", report.Smartctl.ExitStatus, "message", message)
 		}
 		return nil, nil
 	}
@@ -298,7 +363,7 @@ func ingestFile(db *store.DB, diskID string, diskRoot *os.Root, filename string,
 		return nil, err
 	}
 
-	inserted, err := db.InsertReading(diskRowID, collectedAt, report, filepath.Join(diskRoot.Name(), filename))
+	inserted, err := db.InsertReading(diskRowID, collectedAt, report, rawPath)
 	if err != nil {
 		return nil, err
 	}
@@ -316,12 +381,32 @@ func ingestFile(db *store.DB, diskID string, diskRoot *os.Root, filename string,
 	return &snapshot{collectedAt: collectedAt, diskRowID: diskRowID, report: report}, nil
 }
 
+// skippedAsleep reports whether smartctl left the drive alone because of -n.
+//
+// note: matches "Device is in <mode> mode, exit(<n>)", the only trace such a
+// run leaves (smartmontools ataprint.cpp, scsiprint.cpp, smartctl.cpp): an
+// information message and the -n exit status, no identity and no SMART data.
+func skippedAsleep(report *smart.Report) bool {
+	for _, m := range report.Smartctl.Messages {
+		if strings.HasPrefix(m.String, "Device is in ") && strings.Contains(m.String, " mode, exit(") {
+			return true
+		}
+	}
+	return false
+}
+
 // alertOnSmartFailure sends a webhook (see internal/smartalert) the moment
 // a disk's overall SMART health transitions to failed, and resets the
 // alert-sent flag the moment it's healthy again — so one failure produces
 // exactly one alert, not one every hourly ingest tick for as long as the
 // disk stays failed (see schema.sql's smart_alert_sent doc comment).
-func alertOnSmartFailure(db *store.DB, diskRowID int64, diskID string, report *smart.Report) error {
+func alertOnSmartFailure(ctx context.Context, db *store.DB, diskRowID int64, diskID string, report *smart.Report) error {
+	// note: an unknown verdict neither sends nor resets.
+	// why: it is no failure, and resetting would repeat the alert of a failing
+	// disk after one verdict-less run.
+	if report.SmartStatus.Unknown {
+		return nil
+	}
 	if report.SmartStatus.Passed {
 		return db.SetSmartAlertSent(diskRowID, false)
 	}
@@ -346,7 +431,7 @@ func alertOnSmartFailure(db *store.DB, diskRowID int64, diskID string, report *s
 		return nil
 	}
 
-	if err := smartalert.Send(context.Background(), webhookURL, diskID, report.ModelName); err != nil {
+	if err := smartalert.Send(ctx, webhookURL, diskID, report.ModelName); err != nil {
 		return err
 	}
 	return db.SetSmartAlertSent(diskRowID, true)

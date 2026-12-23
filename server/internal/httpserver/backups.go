@@ -1,10 +1,12 @@
 package httpserver
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 
 	"raymontool/internal/backup"
 	"raymontool/internal/lib"
@@ -113,6 +115,15 @@ func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteBackupConfirm(w http.ResponseWriter, r *http.Request) {
 	kind := r.PathValue("kind")
 	name := r.PathValue("name")
+	f, _, err := backup.Open(kind, name)
+	if err != nil {
+		s.db.Logger().Warn("httpserver: confirm delete of unavailable backup", "kind", kind, "name", name, "err", err)
+		lib.Fail(w, r, err, http.StatusNotFound)
+		return
+	}
+	// note: single defer; opening is only an existence check.
+	// why: the same validation download uses, so a stale link cannot offer to delete nothing.
+	defer func() { _ = f.Close() }()
 	s.render(w, r, "confirm", &confirmView{
 		pageView:     pageView{Title: "confirm — delete backup " + name},
 		Message:      fmt.Sprintf("Delete backup %q? This cannot be undone.", name),
@@ -126,9 +137,19 @@ func (s *Server) handleDeleteBackupConfirm(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {
 	kind := r.PathValue("kind")
 	name := r.PathValue("name")
+	if !backup.ValidKinds[kind] {
+		http.NotFound(w, r)
+		return
+	}
 	if err := backup.Delete(kind, name); err != nil {
 		s.db.Logger().Error("httpserver: delete backup", "kind", kind, "name", name, "err", err)
-		lib.Fail(w, r, err, http.StatusInternalServerError)
+		status := http.StatusInternalServerError
+		// note: errors.Is unwraps the *PathError from os.Root.
+		// why: an already deleted file (double submit) is a 404, not a server fault.
+		if errors.Is(err, os.ErrNotExist) {
+			status = http.StatusNotFound
+		}
+		lib.Fail(w, r, err, status)
 		return
 	}
 	s.db.Logger().Info("httpserver: deleted backup", "kind", kind, "name", name)

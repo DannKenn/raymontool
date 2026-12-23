@@ -1,0 +1,49 @@
+# raymontool-agent, for a machine you want to watch from your raymontool server
+# (not for the server itself). Settings are the same as the block the "add
+# system" dialog shows; see agent/README.md.
+#
+# Put the three values from that dialog into a .env file next to this file
+# (chmod 600, the token is a secret), or export them:
+#   RAYMON_SERVER=http://your-raymontool:2222
+#   RAYMON_PIN=<public key>
+#   RAYMON_TOKEN=<token>
+# then:
+#   docker compose -f docker-compose.agent.yml up -d
+
+# note: its own project name.
+# why: run from a checkout it would otherwise share the project of
+# docker-compose.yml, which reports the other's containers as orphans.
+name: raymontool-agent
+services:
+  raymontool-agent:
+    image: ghcr.io/dannkenn/raymontool-agent:latest
+    build: ./agent
+    container_name: raymontool-agent
+    restart: unless-stopped
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [SYS_RAWIO, SYS_ADMIN, DAC_READ_SEARCH]
+    device_cgroup_rules:
+      - "b *:* rw"
+      - "c *:* rw"
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - /dev:/dev
+      - /:/hostroot:ro,rslave
+      - raymontool-agent-state:/state
+    environment:
+      RAYMON_SERVER: "${RAYMON_SERVER:?set RAYMON_SERVER, see the add system dialog}"
+      RAYMON_PIN: "${RAYMON_PIN:?set RAYMON_PIN, see the add system dialog}"
+      RAYMON_TOKEN: "${RAYMON_TOKEN:?set RAYMON_TOKEN, see the add system dialog}"
+      RAYMON_ROOT: /hostroot
+    healthcheck:
+      test: ["CMD", "/raymontool-agent", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  raymontool-agent-state:

@@ -10,8 +10,10 @@ package backup
 import (
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -71,6 +73,28 @@ func RetentionSetting(kind string) (key string, def int64) {
 // (store.SettingBackupRetention{Daily,Weekly,Monthly}).
 var ValidKinds = map[string]bool{"daily": true, "weekly": true, "monthly": true}
 
+// partialExt ends the name a .gz is written under until it is complete.
+//
+// why: List and prune must never take a truncated file for a backup, also when
+// it could not be removed or the process died while writing it.
+const partialExt = ".partial"
+
+// stalePartial is the age from which a partial file is a leftover of a run that
+// died, not one still being written.
+const stalePartial = 24 * time.Hour
+
+// removeLeftovers removes a failed run's files; a file that is not there is fine.
+func removeLeftovers(root *os.Root, names ...string) error {
+	var errs []error
+	for _, name := range names {
+		if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			// note: %w keeps the cause inspectable.
+			errs = append(errs, fmt.Errorf("remove leftover: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Run takes a consistent, defragmented, gzip-compressed snapshot of the
 // live DB for the given kind, then prunes that kind's directory down to
 // retention most-recent files. Safe to call while the server is still
@@ -103,22 +127,34 @@ func Run(db *store.DB, kind string, retention int64) (string, error) {
 	dbPath := filepath.Join(kindDir, dbFilename) // absolute path: VACUUM INTO is SQLite's own file access, outside Go's os.Root
 	gzPath := filepath.Join(kindDir, gzFilename)
 
+	// note: a .db already there (a run in the same second) is not ours to remove.
+	_, statErr := root.Lstat(dbFilename)
+	ours := errors.Is(statErr, fs.ErrNotExist)
 	if _, err := db.ExecContext(context.Background(), `VACUUM INTO ?`, dbPath); err != nil {
+		// note: a failed VACUUM INTO (disk full) can leave a partial .db.
+		// why: errors.Join keeps both causes; %w keeps them inspectable.
+		if ours {
+			err = errors.Join(err, removeLeftovers(root, dbFilename))
+		}
 		return "", fmt.Errorf("backup: vacuum into %s: %w", dbPath, err)
 	}
 	// VACUUM INTO's own output is the uncompressed .db — gzipped here, then
 	// removed, so only the .gz ever lingers on disk.
 	//
-	// note: a failed gzip removes BOTH the uncompressed .db and the partial .gz.
-	// why: gzipFile opens the destination with O_TRUNC before writing, so a
-	// mid-copy failure leaves a truncated .gz that List would show and
-	// prune would count as a good backup (evicting a real one), and the
-	// leftover .db is never pruned (prune only looks at .gz) — it would
-	// leak a full database copy per failure. The next Run takes a fresh
-	// snapshot anyway, so nothing is lost by cleaning up here.
-	if err := gzipFile(root, dbFilename, gzFilename); err != nil {
-		_ = root.Remove(gzFilename)
-		_ = root.Remove(dbFilename)
+	// note: written under a partial name and renamed when complete; a failure
+	// removes BOTH the uncompressed .db and the partial file, and reports what
+	// could not be removed.
+	// why: a truncated .gz must never be listed or counted by prune (evicting a
+	// real backup), and the leftover .db is never pruned — it would leak a full
+	// database copy per failure. The next Run takes a fresh snapshot anyway, so
+	// nothing is lost by cleaning up here.
+	partFilename := gzFilename + partialExt
+	err = gzipFile(root, dbFilename, partFilename)
+	if err == nil {
+		err = root.Rename(partFilename, gzFilename)
+	}
+	if err != nil {
+		err = errors.Join(err, removeLeftovers(root, partFilename, dbFilename))
 		return "", fmt.Errorf("backup: gzip %s: %w", dbPath, err)
 	}
 	if err := root.Remove(dbFilename); err != nil {
@@ -131,10 +167,7 @@ func Run(db *store.DB, kind string, retention int64) (string, error) {
 	// that no longer exists. The settings form only accepts positive
 	// counts, but GetIntSetting also returns a hand-edited 0 as-is, and a
 	// backup run that destroys its own output is never what was meant.
-	if retention < 1 {
-		retention = 1
-	}
-	if err := prune(kindDir, retention); err != nil {
+	if err := prune(kindDir, max(retention, 1)); err != nil {
 		// The backup itself already succeeded above — a pruning failure
 		// (e.g. a permissions hiccup on one old file) must not be reported
 		// as if the backup failed, just logged by the caller.
@@ -176,7 +209,7 @@ func gzipFile(root *os.Root, srcName, dstName string) error {
 }
 
 // prune keeps the retention most-recently-modified *.db.gz files in dir,
-// deleting the rest.
+// deleting the rest, and removes partial files older than stalePartial.
 func prune(dir string, retention int64) error {
 	entries, err := readDir(dir)
 	if err != nil {
@@ -188,21 +221,32 @@ func prune(dir string, retention int64) error {
 	}
 	var files []file
 	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".gz" {
+		ext := filepath.Ext(e.Name())
+		if e.IsDir() || ext != ".gz" && ext != partialExt {
 			continue
 		}
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
-		files = append(files, file{filepath.Join(dir, e.Name()), info.ModTime()})
+		path := filepath.Join(dir, e.Name())
+		if ext == partialExt {
+			if time.Since(info.ModTime()) > stalePartial {
+				if err := removeFile(path); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		files = append(files, file{path, info.ModTime()})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].modTime.After(files[j].modTime) })
-	keep := int(retention)
-	if keep < 0 {
-		keep = 0
-	}
-	for _, f := range files[min(keep, len(files)):] {
+	// note: a negative retention keeps nothing; a retention above the file
+	// count keeps everything.
+	// why: both bounds keep the slice index inside [0, len(files)], so a
+	// bad value can never panic.
+	keep := min(max(int(retention), 0), len(files))
+	for _, f := range files[keep:] {
 		if err := removeFile(f.path); err != nil {
 			return err
 		}
@@ -283,7 +327,7 @@ func List(kind string) ([]Info, error) {
 	}
 	var out []Info
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || filepath.Ext(e.Name()) == partialExt {
 			continue
 		}
 		info, err := e.Info()

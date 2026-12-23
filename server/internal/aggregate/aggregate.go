@@ -182,7 +182,8 @@ func aggregateDiskWeek(db *store.DB, diskRowID, start, end int64) error {
 }
 
 func worstHealthInRange(db *store.DB, diskRowID, start, end int64) (int, error) {
-	// smart_passed: 0 = failed. MIN gives the worst (0 beats 1) seen in range.
+	// smart_passed: 0 failed, 1 passed, 2 unknown. MIN lets failed beat passed
+	// and any real verdict beat unknown.
 	var worst int
 	err := db.QueryRowContext(context.Background(), `
 		SELECT MIN(smart_passed) FROM readings

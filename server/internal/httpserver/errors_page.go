@@ -81,7 +81,7 @@ func (s *Server) writeErrorPage(w http.ResponseWriter, r *http.Request, status i
 	// note: only chrome fields the old map set are set; the refresh fields stay zero.
 	// why: this page is never reloaded, so it does not go through render/fill.
 	data := &errorView{
-		pageView:    pageView{Title: strconv.Itoa(status) + " — " + c.title, NoRefresh: true, CurrentURL: "/"},
+		pageView:    pageView{Title: strconv.Itoa(status) + " — " + c.title, NoRefresh: true, NoStats: true, CurrentURL: "/"},
 		Heading:     strconv.Itoa(status) + " — " + c.title,
 		Explanation: c.explanation,
 		Detail:      detail,

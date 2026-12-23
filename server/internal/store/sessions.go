@@ -120,7 +120,11 @@ func (db *DB) SessionValid(token string, now int64) (bool, error) {
 		return false, fmt.Errorf("store: session lookup: %w", err)
 	}
 	if expiresAt <= now {
-		_, _ = db.ExecContext(context.Background(), `DELETE FROM sessions WHERE token = ?`, h)
+		// note: logged, not returned; neither token nor hash is logged.
+		// why: the session is invalid either way.
+		if _, err := db.ExecContext(context.Background(), `DELETE FROM sessions WHERE token = ?`, h); err != nil {
+			db.Logger().Warn("store: delete expired session", "err", err)
+		}
 		return false, nil
 	}
 	return true, nil

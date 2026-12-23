@@ -153,14 +153,25 @@ func Send(ctx context.Context, webhookURL, diskID, model string) error {
 	if webhookURL == "" {
 		return nil
 	}
+	return post(ctx, webhookURL, fmt.Sprintf("raymontool: SMART FAILURE on %s (%s) — overall health check: FAILED", diskID, model), diskID, model)
+}
 
+// SendTest delivers a clearly labelled test notification to webhookURL.
+//
+// note: same payload shape and dial guard as Send, different text.
+// why: a test worded like a real failure raises false alarms in chat and paging receivers.
+func SendTest(ctx context.Context, webhookURL string) error {
+	return post(ctx, webhookURL, "raymontool: TEST notification — no disk has failed", "raymontool-test", "Webhook test notification")
+}
+
+func post(ctx context.Context, webhookURL, text, diskID, model string) error {
 	now := clock().Unix()
 	// note: json.Marshal's error is deliberately ignored.
 	// why: payload holds only strings and an int64, which encoding/json can
 	// always encode (invalid UTF-8 is replaced, never rejected), so the error
 	// is unreachable.
 	body, _ := json.Marshal(payload{
-		Text:       fmt.Sprintf("raymontool: SMART FAILURE on %s (%s) — overall health check: FAILED", diskID, model),
+		Text:       text,
 		DiskID:     diskID,
 		Model:      model,
 		OccurredAt: now,

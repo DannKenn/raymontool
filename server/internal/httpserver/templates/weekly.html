@@ -1,11 +1,11 @@
 {{define "content"}}
-{{template "disk_header" (diskTab .Disk "weekly" 0)}}
+{{template "disk_header" (diskTab .Disk "weekly" .PendingCount)}}
 
 {{range .Weeks}}
 <section class="week-card" aria-label="week starting {{.WeekStart | unixToDate}}">
 	<div class="week-head">
 		<span class="week-date mono">{{.WeekStart | unixToDate}}</span>
-		{{if eq .WorstHealth 0}}<span class="badge fail health-badge">FAILED</span>{{else}}<span class="badge pass health-badge">PASSED</span>{{end}}
+		{{if eq .WorstHealth 0}}<span class="badge fail health-badge">FAILED</span>{{else if eq .WorstHealth 2}}<span class="badge na badge-up health-badge">unknown</span>{{else}}<span class="badge pass health-badge">PASSED</span>{{end}}
 	</div>
 	<div class="attr-grid">
 		{{range .Attrs}}

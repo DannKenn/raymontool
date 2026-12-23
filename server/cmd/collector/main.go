@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -31,13 +32,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"raymontool/internal/lib"
 	"raymontool/internal/sharedauth"
+	"raymontool/internal/smart"
 	"raymontool/internal/smartctlopts"
 	"raymontool/internal/sysinfo"
 )
@@ -78,6 +82,12 @@ var smartctlPath string
 // runs; the value here is only a safety net for a call before that (e.g. a
 // test that calls a package function directly without ever running main()).
 var logger = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{AddSource: true}))
+
+// logged remembers which failures of the periodic passes were already reported.
+//
+// why: the passes repeat every few minutes per disk; a lasting failure is
+// logged once until it recovers.
+var logged lib.LogGate
 
 func init() {
 	smartctlPath = resolveSmartctlPath(exec.LookPath)
@@ -188,13 +198,21 @@ func runCLI(args []string, ctx context.Context) int {
 		return runHealthcheck()
 	}
 
+	// note: an absolute smartctlPath means init found the binary; reported
+	// here, once, and not fatal.
+	// why: without smartctl every scan and reading fails.
+	if !filepath.IsAbs(smartctlPath) {
+		_, err := exec.LookPath(smartctlPath)
+		logger.Error("smartctl not found", "err", err)
+	}
+
 	dataDir, err := dataDirFromExecutable()
 	if err != nil {
 		logger.Error("resolve data dir", "err", err)
 		return 1
 	}
 	if _, err := os.Stat(byIDDir); err != nil {
-		logger.Error("by-id dir not found, nothing to collect", "dir", byIDDir)
+		logger.Error("by-id dir not found, nothing to collect", "dir", byIDDir, "err", err)
 		return 1
 	}
 
@@ -216,6 +234,10 @@ func runCLI(args []string, ctx context.Context) int {
 				logger.Error("token file access", "err", err)
 				return 1
 			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			// note: no file is normal with $RMT_COLLECTOR_TOKEN; any other
+			// error means its access was not set.
+			logger.Warn("token file access", "path", path, "err", statErr)
 		}
 	}
 
@@ -350,11 +372,14 @@ func triggerMux(dataDir string) *http.ServeMux {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		// note: the write deadline is cleared for this request only; the error is ignored.
+		// note: the write deadline is cleared for this request only; a failure is
+		// logged and the pass still runs.
 		// why: the pass below can take minutes (one smartctl -x per disk), longer than
-		// triggerWriteTimeout, and the caller's own client timeout bounds the wait. A
-		// ResponseWriter without deadline support (never the case for net/http's) just keeps the default.
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		// triggerWriteTimeout, and the caller's own client timeout bounds the wait.
+		// With the default kept, the response is cut off.
+		if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil {
+			logger.Warn("/trigger: extend write deadline", "err", err)
+		}
 		safeRunOnce(dataDir)
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -424,35 +449,17 @@ func safePollSelfTestProgress() {
 	pollSelfTestProgress()
 }
 
-// selfTestStatusOnly is the minimal shape needed from `smartctl -c -j`
-// (capabilities — cheap, no full attribute table, no error log) run every
-// 5 minutes so an in-progress test's live progress is visible in the UI
-// without waiting for the next hourly full pass.
+// pollSelfTestProgress runs a lightweight smartctl query against every
+// enumerated disk and POSTs its live self-test status to the server (see
+// httpserver's handleAPISelfTestProgress) every 5 minutes, so a running
+// test is visible without waiting for the next hourly full pass —
+// best-effort throughout: a disk without a live status is skipped, and a
+// smartctl failure is logged once until it recovers, never every 5 minutes.
 //
-// This is deliberately NOT `smartctl -l selftest -j`, which is what this
-// poll used before: confirmed live, that invocation's JSON has no
-// ata_smart_data section at all, so a genuinely running test was
-// completely invisible to it — the self-test LOG it parsed only ever
-// gains a row once the test finishes or aborts. ata_smart_data.self_test
-// is the drive's actual live status field, and -c -j is the cheapest
-// invocation that includes it.
-type selfTestStatusOnly struct {
-	AtaSmartData *struct {
-		SelfTest *struct {
-			Status struct {
-				String           string `json:"string"`
-				RemainingPercent int    `json:"remaining_percent"`
-			} `json:"status"`
-		} `json:"self_test"`
-	} `json:"ata_smart_data"`
-}
-
-// pollSelfTestProgress runs the lightweight `smartctl -c -j` against
-// every enumerated disk and POSTs its live self-test status to the server
-// (see httpserver's handleAPISelfTestProgress) — best-effort throughout:
-// a disk with no test running, a smartctl error, or an unreachable server
-// all just skip silently, this poll is a nice-to-have, never a reason to
-// log noise every 5 minutes for the overwhelmingly common case.
+// note: ATA is queried with `-c -j`, NVMe with `-j -l selftest`.
+// why: ATA's live status is ata_smart_data.self_test, which `-l selftest`
+// does not print (its log only gains a row once a test ends); NVMe has no
+// ata_smart_data and reports the running operation in the self-test log.
 func pollSelfTestProgress() {
 	// note: TryLock, not Lock; the poll is skipped when a pass or action holds runMu.
 	// why: smartctl -c must never overlap -x or a -t/-X action on the same disk; the poll is
@@ -474,24 +481,29 @@ func pollSelfTestProgress() {
 		if entry.DeviceType != "" {
 			deviceArg = entry.DeviceType
 		}
-		args := []string{"-c", "-j", "-d", deviceArg, "-n", "never", entry.Link}
-		cmd := smartctlCmd(args...)
-		var stdout bytes.Buffer
+		device := smartctlopts.SelfTestDevice(diskID, deviceArg)
+		query := []string{"-c", "-j"}
+		if strings.HasPrefix(device, "nvme") {
+			query = []string{"-j", "-l", "selftest"}
+		}
+		// note: -n follows the smartctl_nocheck setting, as the full pass does.
+		// why: the 5-minute poll would otherwise keep waking sleeping disks.
+		cmd := smartctlCmd(append(query, "-d", device, "-n", cfg.SmartctlNocheck, entry.Link)...)
+		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
-		_ = cmd.Run() // smartctl's exit code is a bitmask; a non-JSON-breaking nonzero exit still leaves usable stdout, same as collectOne
+		cmd.Stderr = &stderr
+		runErr := cmd.Run() // smartctl's exit code is a bitmask; a non-JSON-breaking nonzero exit still leaves usable stdout, same as collectOne
 
-		if !json.Valid(stdout.Bytes()) {
+		report, err := smart.Parse(stdout.Bytes())
+		if logged.Failed("poll:"+diskID, err) {
+			logger.Warn("self-test progress poll", "disk", diskID, "err", err, "exit", runErr, "stderr", strings.TrimSpace(stderr.String()))
+		}
+		if err != nil {
 			continue
 		}
-		var report selfTestStatusOnly
-		if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
-			continue
+		if status, remaining, ok := report.LiveSelfTest(); ok {
+			postSelfTestProgress(diskID, status, remaining)
 		}
-		if report.AtaSmartData == nil || report.AtaSmartData.SelfTest == nil {
-			continue
-		}
-		st := report.AtaSmartData.SelfTest.Status
-		postSelfTestProgress(diskID, st.String, st.RemainingPercent)
 	}
 }
 
@@ -508,7 +520,8 @@ type ackBody struct {
 
 // postSelfTestProgress sends one in-progress test's remaining_percent to
 // the server. Best-effort: logged, not retried — the next 5-minute poll
-// naturally supersedes a failed one.
+// naturally supersedes a failed one. A rejection is logged once per disk
+// until the server accepts again.
 func postSelfTestProgress(diskID, status string, remainingPercent int) {
 	// note: marshalling a struct of one string and one int cannot fail, so the error is not handled.
 	// why: the typed body replaces a map[string]any (no `any`) and makes encoding infallible;
@@ -530,6 +543,12 @@ func postSelfTestProgress(diskID, status string, remainingPercent int) {
 		return
 	}
 	_ = resp.Body.Close()
+	key := "progress:" + diskID
+	if resp.StatusCode/100 == 2 {
+		logged.Clear(key)
+	} else if logged.First(key) {
+		logger.Warn("self-test progress not accepted", "disk", diskID, "status", resp.StatusCode)
+	}
 }
 
 // safeRunOnce recovers a panic from a single collection pass so it becomes
@@ -629,13 +648,23 @@ func enumerateDisks() (map[string]diskEntry, error) {
 			continue // partitions, not whole disks
 		}
 
+		linkKey := "link:" + linkPath
 		target, err := filepath.EvalSymlinks(linkPath)
 		if err != nil {
+			if logged.First(linkKey) {
+				logger.Warn("enumerate: skipping disk", "link", linkPath, "err", err)
+			}
 			continue
 		}
-		if !isBlockDevice(target) {
+		if !isWholeDiskNode(target) {
+			// note: a target that is no block device is skipped quietly, one
+			// that cannot be examined is not.
+			if _, err := os.Stat(target); logged.Failed(linkKey, err) {
+				logger.Warn("enumerate: skipping disk", "link", linkPath, "err", err)
+			}
 			continue
 		}
+		logged.Clear(linkKey)
 		if seenTargets[target] {
 			continue
 		}
@@ -659,22 +688,24 @@ type scanDevice struct {
 // addScannedDisks runs `smartctl --scan -j` and adds any device it finds
 // that enumerateDisks' by-id walk didn't already cover — best-effort: a
 // missing/failing smartctl --scan (older smartmontools without JSON scan
-// support, or a host with no RAID HBA at all) just means zero additions,
-// never an error, since by-id coverage alone is already this app's
-// original, working behavior.
+// support) just means zero additions, never an error, since by-id coverage
+// alone is already this app's original, working behavior. It is logged once
+// until a scan works, as RAID disks are missing meanwhile.
 func addScannedDisks(disks map[string]diskEntry) {
 	cmd := smartctlCmd("--scan", "-j")
-	var stdout bytes.Buffer
+	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
-	_ = cmd.Run() // exit status is a bitmask like every other smartctl invocation here; stdout is what matters
+	cmd.Stderr = &stderr
+	runErr := cmd.Run() // exit status is a bitmask like every other smartctl invocation here; stdout is what matters
 
-	if !json.Valid(stdout.Bytes()) {
-		return
-	}
 	var result struct {
 		Devices []scanDevice `json:"devices"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+	err := json.Unmarshal(stdout.Bytes(), &result)
+	if logged.Failed("scan", err) {
+		logger.Warn("scan disks", "err", err, "exit", runErr, "stderr", strings.TrimSpace(stderr.String()))
+	}
+	if err != nil {
 		return
 	}
 
@@ -708,8 +739,10 @@ func addScannedDisks(disks map[string]diskEntry) {
 		if _, exists := disks[diskID]; exists {
 			continue
 		}
+		// note: seenTargets is deliberately not extended with scan results.
+		// why: all members of a RAID controller share one node ("/dev/bus/0"
+		// megaraid,0/1/2); diskID (node + type) already dedupes exact repeats.
 		disks[diskID] = diskEntry{Link: d.Name, Target: target, DeviceType: d.Type}
-		seenTargets[wholeDiskName(target)] = true
 	}
 }
 
@@ -722,18 +755,26 @@ func sanitizeForID(s string) string {
 	var b strings.Builder
 	prevDash := false
 	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		if isASCIIAlnum(r) {
 			b.WriteRune(r)
 			prevDash = false
-		default:
-			if !prevDash {
-				b.WriteRune('-')
-				prevDash = true
-			}
+			continue
+		}
+		if !prevDash {
+			b.WriteRune('-')
+			prevDash = true
 		}
 	}
 	return strings.Trim(b.String(), "-")
+}
+
+// isASCIIAlnum reports whether r is one of a-z, A-Z, 0-9.
+//
+// note: a pure predicate, no locale or Unicode tables.
+// why: ids end up in URL paths and directory names, so only plain ASCII may pass through; being a
+// named function (not a switch case) keeps each comparison under coverage and mutation testing.
+func isASCIIAlnum(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
 }
 
 // dataDirFromExecutable resolves ./data/smart relative to this binary's
@@ -757,6 +798,13 @@ func dataDirFromExecutable() (string, error) {
 	}
 	return filepath.Join(filepath.Dir(real), "data", "smart"), nil
 }
+
+// isWholeDiskNode decides whether a by-id link target counts as a disk in enumerateDisks.
+//
+// note: a var wrapping isBlockDevice.
+// why: real block device nodes cannot be created by an unprivileged test, so the symlink-resolution
+// branch of enumerateDisks is otherwise unobservable.
+var isWholeDiskNode = isBlockDevice
 
 func isBlockDevice(path string) bool {
 	info, err := os.Stat(path)
@@ -814,10 +862,9 @@ func fetchConfig() config {
 	}
 	// note: 0 means "field absent" (silent default); anything else outside 1..maxRetentionDays is rejected loudly.
 	// why: the value drives time arithmetic and file deletion; whitelist the range instead of trusting the server.
-	switch {
-	case raw.RawJSONRetentionDays >= 1 && raw.RawJSONRetentionDays <= maxRetentionDays:
+	if raw.RawJSONRetentionDays >= 1 && raw.RawJSONRetentionDays <= maxRetentionDays {
 		cfg.RawJSONRetentionDays = raw.RawJSONRetentionDays
-	case raw.RawJSONRetentionDays != 0:
+	} else if raw.RawJSONRetentionDays != 0 {
 		logger.Warn("server returned out-of-range raw_json_retention_days, using default", "value", raw.RawJSONRetentionDays)
 	}
 
@@ -830,27 +877,42 @@ type pendingAction struct {
 	Action string
 }
 
+// ackKey identifies one queued action as the server lists it.
+type ackKey struct {
+	disk   string
+	id     int64
+	action string
+}
+
+// unacked holds the output of actions that ran but that the server has not yet
+// recorded as done.
+//
+// note: guarded by runMu, which the only production caller (runOnce) holds;
+// kept in memory only, so a collector restart forgets it.
+// why: the server lists an action until it accepts the ack, so without this a
+// failed ack ran the same action again on every pass (a self-test restarted
+// each time).
+var unacked = map[ackKey]string{}
+
 // runPendingActions polls the server for UI-enqueued actions on this disk
 // and runs them. Best-effort: a down server or one failed action must not
 // block the normal SMART poll, so every failure here is logged and
-// skipped, never fatal.
+// skipped, never fatal. An action whose ack failed is only acked again.
 func runPendingActions(diskID, link, deviceArg string) {
 	client := http.Client{Timeout: 5 * time.Second}
-	listReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, actionsURL+"/"+diskID, nil)
+	actions, status, err := fetchPendingActions(&client, diskID)
+	if logged.Failed("actions:"+diskID, err) {
+		logger.Warn("fetch pending actions", "disk", diskID, "status", status, "err", err)
+	}
 	if err != nil {
 		return
 	}
-	sharedauth.Set(listReq)
-	resp, err := client.Do(listReq)
-	if err != nil {
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	var actions []pendingAction
-	if err := json.NewDecoder(resp.Body).Decode(&actions); err != nil {
-		return
-	}
+	// note: an owed ack whose action is no longer listed is dropped.
+	// why: the server has closed or removed it, and the ID of a removed row
+	// can be given out again.
+	maps.DeleteFunc(unacked, func(k ackKey, _ string) bool {
+		return k.disk == diskID && !slices.ContainsFunc(actions, func(a pendingAction) bool { return a.ID == k.id && a.Action == k.action })
+	})
 
 	// note: log.Printf -> slog.Warn/Info, "WARN:"/"INFO:" prefixes
 	// dropped, throughout this loop.
@@ -860,52 +922,100 @@ func runPendingActions(diskID, link, deviceArg string) {
 			logger.Warn("unknown action, skipping", "action", a.Action, "disk", diskID)
 			continue
 		}
-		flags := smartctlopts.ActionFlags[a.Action]
-		logger.Info("running action", "action", a.Action, "flags", flags, "disk", diskID)
-
-		args := append(append([]string{}, flags...), "-d", deviceArg, link)
-		// flags come from smartctlopts.ActionFlags keyed by an
-		// already-whitelist-checked action; deviceArg is either
-		// cfg.SmartctlDevice (re-validated against
-		// smartctlopts.ValidDevices in fetchConfig) or a type string
-		// smartctl's own --scan reported for this disk (see
-		// addScannedDisks) — never external/user input either way; link
-		// is a device node from a local os.ReadDir/smartctl --scan, not
-		// external input. No shell involved (argv slice, not "sh -c").
-		cmd := smartctlCmd(args...)
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		cmd.Stderr = &out
-		runErr := cmd.Run()
-		result := strings.TrimSpace(out.String())
-		if runErr != nil {
-			// smartctl exit codes are a bitmask; actions often "fail" by
-			// this measure even on success (e.g. starting a self-test), so
-			// this is informational, not treated as an error.
-			logger.Info("action exited non-zero (expected for some actions)", "action", a.Action, "disk", diskID, "err", runErr)
-			result = fmt.Sprintf("exit status: %v\n\n%s", runErr, result)
-		} else {
-			logger.Info("action completed", "action", a.Action, "disk", diskID)
+		key := ackKey{disk: diskID, id: a.ID, action: a.Action}
+		result, ran := unacked[key]
+		if !ran {
+			result = runAction(diskID, link, deviceArg, a)
+			unacked[key] = result
 		}
-
-		ackURL := fmt.Sprintf("%s/%d/done", actionsURL, a.ID)
-		// note: marshalling a struct of one string cannot fail (invalid UTF-8 is replaced, not rejected), so the error is not handled.
-		// why: the typed body replaces map[string]string and makes encoding infallible.
-		ackJSON, _ := json.Marshal(ackBody{Result: result})
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, ackURL, bytes.NewReader(ackJSON))
-		if err != nil {
-			logger.Warn("could not build ack request, may re-run next tick", "action_id", a.ID, "disk", diskID, "err", err)
-			continue
+		if ackAction(&client, diskID, a.ID, result) {
+			delete(unacked, key)
 		}
-		req.Header.Set("Content-Type", "application/json")
-		sharedauth.Set(req)
-		ackResp, err := client.Do(req)
-		if err != nil {
-			logger.Warn("could not ack action, may re-run next tick", "action_id", a.ID, "disk", diskID, "err", err)
-			continue
-		}
-		_ = ackResp.Body.Close()
 	}
+}
+
+// fetchPendingActions lists a disk's queued actions; status is 0 without an answer.
+func fetchPendingActions(client *http.Client, diskID string) (actions []pendingAction, status int, err error) {
+	// note: escaped, like the progress URL.
+	// why: by-id names can contain characters such as "#" that would cut the path short.
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, actionsURL+"/"+url.PathEscape(diskID), nil)
+	if err != nil {
+		// note: %w, here and below, keeps the cause inspectable.
+		return nil, 0, fmt.Errorf("build request: %w", err)
+	}
+	sharedauth.Set(req)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("request: %w", err)
+	}
+	// note: the only defer; closes the body after the decode.
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode, fmt.Errorf("server answered %s", resp.Status)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&actions); err != nil {
+		return nil, resp.StatusCode, fmt.Errorf("decode: %w", err)
+	}
+	return actions, resp.StatusCode, nil
+}
+
+// runAction runs one whitelisted action and returns smartctl's output for the ack.
+func runAction(diskID, link, deviceArg string, a pendingAction) string {
+	flags := smartctlopts.ActionFlags[a.Action]
+	logger.Info("running action", "action", a.Action, "flags", flags, "disk", diskID)
+
+	args := append(append([]string{}, flags...), "-d", smartctlopts.ActionDevice(a.Action, diskID, deviceArg), link)
+	// flags come from smartctlopts.ActionFlags keyed by an
+	// already-whitelist-checked action; deviceArg is either
+	// cfg.SmartctlDevice (re-validated against
+	// smartctlopts.ValidDevices in fetchConfig) or a type string
+	// smartctl's own --scan reported for this disk (see
+	// addScannedDisks), or the fixed smartctlopts.NVMeControllerDevice —
+	// never external/user input either way; link
+	// is a device node from a local os.ReadDir/smartctl --scan, not
+	// external input. No shell involved (argv slice, not "sh -c").
+	cmd := smartctlCmd(args...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	runErr := cmd.Run()
+	result := strings.TrimSpace(out.String())
+	if runErr != nil {
+		// smartctl exit codes are a bitmask; actions often "fail" by
+		// this measure even on success (e.g. starting a self-test), so
+		// this is informational, not treated as an error.
+		logger.Info("action exited non-zero (expected for some actions)", "action", a.Action, "disk", diskID, "err", runErr)
+		return fmt.Sprintf("exit status: %v\n\n%s", runErr, result)
+	}
+	logger.Info("action completed", "action", a.Action, "disk", diskID)
+	return result
+}
+
+// ackAction tells the server an action ran; false means the server still
+// lists it and the ack is owed.
+func ackAction(client *http.Client, diskID string, actionID int64, result string) bool {
+	ackURL := fmt.Sprintf("%s/%d/done", actionsURL, actionID)
+	// note: marshalling a struct of one string cannot fail (invalid UTF-8 is replaced, not rejected), so the error is not handled.
+	// why: the typed body replaces map[string]string and makes encoding infallible.
+	ackJSON, _ := json.Marshal(ackBody{Result: result})
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, ackURL, bytes.NewReader(ackJSON))
+	if err != nil {
+		logger.Warn("could not build ack request, will retry the ack", "action_id", actionID, "disk", diskID, "err", err)
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	sharedauth.Set(req)
+	resp, err := client.Do(req)
+	if err != nil {
+		logger.Warn("could not ack action, will retry the ack", "action_id", actionID, "disk", diskID, "err", err)
+		return false
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		logger.Warn("ack not accepted, will retry the ack", "action_id", actionID, "disk", diskID, "status", resp.StatusCode)
+		return false
+	}
+	return true
 }
 
 // collectOne runs smartctl for one disk and writes its JSON snapshot,
@@ -961,7 +1071,8 @@ func collectOne(dataDir, diskID, link string, ts int64, deviceArg string, cfg co
 	// where ingest can see a root-only file under the final name. Creating it
 	// owner-only first means the content is never group-readable before the
 	// group is set to the intended one.
-	if err := writeFile(tmpFile, stdout.Bytes(), 0o600); err != nil {
+	snapshot := withNvmeSelfTestLog(stdout.Bytes(), diskID, link, deviceArg)
+	if err := writeFile(tmpFile, snapshot, 0o600); err != nil {
 		// note: a failed write can leave a truncated file behind (disk full); it is removed.
 		// why: nothing else deletes a .json.tmp outside pruneOldSnapshots' orphan sweep.
 		if rmErr := removeFile(tmpFile); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
@@ -982,6 +1093,69 @@ func collectOne(dataDir, diskID, link string, ts int64, deviceArg string, cfg co
 		return fmt.Errorf("rename %s: %w", tmpFile, err)
 	}
 	return nil
+}
+
+// nvmeSelfTestLogKey is the only object taken from the controller-wide self-test query.
+const nvmeSelfTestLogKey = "nvme_self_test_log"
+
+// dropSelfTestLogError removes smartctl's "Self-test Log failed" message from a
+// reading whose log was then read another way.
+//
+// why: the message would show the disk with a smartctl error although nothing is
+// missing. Anything unexpected in the document leaves it as it is.
+func dropSelfTestLogError(doc map[string]json.RawMessage) {
+	var info map[string]json.RawMessage
+	var messages []json.RawMessage
+	if json.Unmarshal(doc["smartctl"], &info) != nil || json.Unmarshal(info["messages"], &messages) != nil {
+		return
+	}
+	messages = slices.DeleteFunc(messages, func(raw json.RawMessage) bool {
+		var m struct {
+			String string `json:"string"`
+		}
+		return json.Unmarshal(raw, &m) == nil && strings.Contains(m.String, "Self-test Log failed")
+	})
+	// note: marshalling RawMessages that were just decoded cannot fail.
+	info["messages"], _ = json.Marshal(messages)
+	doc["smartctl"], _ = json.Marshal(info)
+}
+
+// withNvmeSelfTestLog returns snapshot with the controller-wide NVMe self-test log added when
+// `-x` could not read it, and snapshot unchanged otherwise, including when the extra query fails.
+//
+// note: top-level values are kept as json.RawMessage.
+// why: only one key is added; numbers and nested objects must pass through untouched.
+func withNvmeSelfTestLog(snapshot []byte, diskID, link, deviceArg string) []byte {
+	device := smartctlopts.SelfTestDevice(diskID, deviceArg)
+	if device == deviceArg {
+		return snapshot
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(snapshot, &doc); err != nil {
+		return snapshot
+	}
+	if _, ok := doc[nvmeSelfTestLogKey]; ok {
+		return snapshot
+	}
+	// device is the constant smartctlopts.NVMeControllerDevice here; link is a local by-id path.
+	cmd := smartctlCmd("-j", "-d", device, "-l", "selftest", link)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	runErr := cmd.Run() // exit status is a bitmask; stdout decides, same as collectOne
+	var extra map[string]json.RawMessage
+	if err := json.Unmarshal(stdout.Bytes(), &extra); err != nil {
+		logger.Warn("read NVMe self-test log", "disk", diskID, "err", err, "exit", runErr)
+		return snapshot
+	}
+	log, ok := extra[nvmeSelfTestLogKey]
+	if !ok {
+		return snapshot // the drive has no self-test log
+	}
+	doc[nvmeSelfTestLogKey] = log
+	dropSelfTestLogError(doc)
+	// note: marshalling RawMessages that were just decoded cannot fail, so the error is not handled.
+	merged, _ := json.Marshal(doc)
+	return merged
 }
 
 // pruneOldSnapshots deletes raw smartctl JSON files older than

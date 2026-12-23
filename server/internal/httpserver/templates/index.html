@@ -1,17 +1,24 @@
 {{define "content"}}
 <div class="page-head">
-	<h1>disk bays{{if .Disks}} <span class="head-meta">{{len .Disks}} drives{{if .FailedCount}} &middot; <span class="fail">{{.FailedCount}} failed</span>{{end}}{{if .StaleCount}} &middot; <span class="temp-yellow">{{.StaleCount}} stale</span>{{end}}</span>{{end}}</h1>
+	<h1>{{if .Remote}}{{.Remote.Name}}{{else}}disk bays{{end}}{{if .Disks}} <span class="head-meta">{{len .Disks}} drives{{if .FailedCount}} &middot; <span class="fail">{{.FailedCount}} failed</span>{{end}}{{if .StaleCount}} &middot; <span class="temp-yellow">{{.StaleCount}} stale</span>{{end}}</span>{{end}}</h1>
 	<div class="head-actions">
 		<span class="muted mono">{{.UpdatedAt}}</span>
+		{{if not .Remote}}
 		<form method="post" action="/refresh-now">
 			<button type="submit" title="Triggers an immediate SMART collection on the host, waits for it to finish">refresh now</button>
 		</form>
+		{{else if .CanRefresh}}
+		<form method="post" action="/systems/{{.Remote.ID}}/refresh">
+			<button type="submit" title="Asks this machine's agent to read all its disks now">refresh now</button>
+		</form>
+		{{end}}
 	</div>
 </div>
-{{if .Refreshed}}<p class="pass" role="status">refreshed &mdash; data below is current as of now</p>{{end}}
+{{with .Remote}}<p class="muted">{{.Status}}{{if .Metrics}} &middot; {{.Metrics.Hostname}} &middot; cpu {{printf "%.1f" .Metrics.CPUPercent}}% &middot; memory {{printf "%.1f" .MemPct}}% &middot; disk (/) {{printf "%.1f" .RootPct}}% &middot; up {{.Uptime}}{{else}} &middot; waiting for the first report{{end}}</p>{{end}}
+{{if .Refreshed}}<p class="pass" role="status">{{if .Remote}}refresh requested &mdash; new data arrives within a minute{{else}}refreshed &mdash; data below is current as of now{{end}}</p>{{end}}
 {{if .RefreshFailed}}<p class="fail" role="alert">refresh failed: {{.RefreshFailed}}</p>{{end}}
 
-<div class="table-wrap table-card stack" tabindex="0" role="region" aria-label="disk bays table">
+<div class="table-wrap table-card stack bays" tabindex="0" role="region" aria-label="disk bays table">
 <table role="table">
 <caption class="sr-only">disk bays</caption>
 <tr role="row"><th role="columnheader" scope="col">bay</th><th role="columnheader" scope="col">disk</th><th role="columnheader" scope="col">protocol</th><th role="columnheader" scope="col" class="num">capacity</th>{{if $.HasAnyDiskSpace}}<th role="columnheader" scope="col">free space</th>{{end}}<th role="columnheader" scope="col">health</th><th role="columnheader" scope="col">temp</th><th role="columnheader" scope="col">last seen (UTC)</th></tr>
@@ -19,7 +26,7 @@
 <tr role="row"{{if $d.IsStale}} class="row-stale"{{end}}>
 	<td role="cell" class="bay-label inline grow" data-label="bay"><span class="bay-cell"><span class="bay-led {{$d.LEDClass}}" aria-hidden="true"></span><span class="sr-only">{{ledLabel $d.LEDClass}}</span>BAY {{printf "%02d" (add1 $i)}}</span></td>
 	<td role="cell" class="wrap ellipsis mono disk-id card-head" data-label="disk" title="{{$d.DiskID}}{{if $d.Model}} — {{$d.Model}}{{end}}">
-		<a href="/disks/{{$d.DiskID}}">{{shortDiskID $d.DiskID}}</a>
+		<a href="/disks/{{pathEscape $d.DiskID}}">{{shortDiskID $d.DiskID}}</a>
 		{{if $d.Model}}<div class="disk-sub">{{$d.Model}}</div>{{end}}
 	</td>
 	<td role="cell" data-label="protocol"><span class="badge na proto-badge">{{$d.Protocol}}</span> <span class="badge na">{{if $d.IsSSD}}SSD{{else}}HDD{{end}}</span></td>
@@ -35,6 +42,7 @@
 	{{end}}
 	<td role="cell" data-label="health">
 		{{if not $d.HasReading}}<span class="badge na badge-up health-badge">no data</span>
+		{{else if $d.LatestSmartUnknown}}<span class="badge na badge-up health-badge">unknown</span>
 		{{else if $d.LatestSmartPassed}}<span class="badge pass health-badge">PASSED</span>
 		{{else}}<span class="badge fail health-badge">FAILED</span>{{end}}
 	</td>
@@ -46,4 +54,10 @@
 {{end}}
 </table>
 </div>
+{{with .Remote}}
+<form method="post" action="/systems/{{.ID}}/delete" class="btn-row remove-system">
+	<label><input type="checkbox" name="confirm" value="yes" required> remove this system, its disk history and its token</label>
+	<button type="submit" class="fail">delete system</button>
+</form>
+{{end}}
 {{end}}

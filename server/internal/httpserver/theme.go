@@ -66,9 +66,14 @@ func (p *pageView) addTheme(r *http.Request) {
 	choice := themeOf(r)
 	p.Theme = ""
 	p.ThemeScheme = "light dark"
+	p.ThemeColors = systemThemeColors
 	if choice != themeSystem {
 		p.Theme = choice
 		p.ThemeScheme = choice
+		p.ThemeColors = darkThemeColors
+		if choice == "light" {
+			p.ThemeColors = lightThemeColors
+		}
 	}
 	p.ThemeChoices = themeChoices
 	p.ThemeSelected = choice

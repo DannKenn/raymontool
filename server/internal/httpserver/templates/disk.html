@@ -27,8 +27,8 @@
 {{end}}
 
 {{if .Disk.SecurityFrozen}}
-<div class="temp-warning temp-yellow" role="status">
-	ATA Security is FROZEN on this drive ({{.Disk.SecurityState}}) — SECURITY SET PASSWORD/ERASE UNIT commands will be silently refused until the next power cycle.
+<div class="temp-warning info-note" role="note">
+	Info: ATA Security is frozen on this drive ({{.Disk.SecurityState}}). This is normal: the BIOS/UEFI usually sets it at boot so software cannot put a password on the drive. No action needed &mdash; health, data access and SMART monitoring are not affected; only ATA password and Secure Erase commands are refused.
 </div>
 {{end}}
 
@@ -158,14 +158,14 @@
 <h2>trends</h2>
 <div class="trends-grid">
 {{if eq .Disk.Protocol "NVMe"}}
-<div class="trend-card" role="group" aria-labelledby="trend-nvme-used"><h3 class="trend-title" id="trend-nvme-used">Percentage Used</h3>{{template "sparkline" (sparklineFor $.Readings 9004 "Percentage Used" "%")}}</div>
-<div class="trend-card" role="group" aria-labelledby="trend-nvme-written"><h3 class="trend-title" id="trend-nvme-written">Data Units Written</h3>{{template "sparkline" (sparklineFor $.Readings 9006 "Data Units Written" "data units")}}</div>
-<div class="trend-card" role="group" aria-labelledby="trend-nvme-unsafe"><h3 class="trend-title" id="trend-nvme-unsafe">Unsafe Shutdowns</h3>{{template "sparkline" (sparklineFor $.Readings 9011 "Unsafe Shutdowns" "shutdowns")}}</div>
-<div class="trend-card" role="group" aria-labelledby="trend-nvme-media"><h3 class="trend-title" id="trend-nvme-media">Media Errors</h3>{{template "sparkline" (sparklineFor $.Readings 9012 "Media Errors" "errors")}}</div>
+<div class="trend-card" role="group" aria-labelledby="trend-nvme-used"><h3 class="trend-title" id="trend-nvme-used">Percentage Used</h3>{{template "sparkline" (sparklineFor $.Disk $.Readings 9004 "Percentage Used" "%")}}</div>
+<div class="trend-card" role="group" aria-labelledby="trend-nvme-written"><h3 class="trend-title" id="trend-nvme-written">Data Units Written</h3>{{template "sparkline" (sparklineFor $.Disk $.Readings 9006 "Data Units Written" "data units")}}</div>
+<div class="trend-card" role="group" aria-labelledby="trend-nvme-unsafe"><h3 class="trend-title" id="trend-nvme-unsafe">Unsafe Shutdowns</h3>{{template "sparkline" (sparklineFor $.Disk $.Readings 9011 "Unsafe Shutdowns" "shutdowns")}}</div>
+<div class="trend-card" role="group" aria-labelledby="trend-nvme-media"><h3 class="trend-title" id="trend-nvme-media">Media Errors</h3>{{template "sparkline" (sparklineFor $.Disk $.Readings 9012 "Media Errors" "errors")}}</div>
 {{else}}
-<div class="trend-card" role="group" aria-labelledby="trend-temp"><h3 class="trend-title" id="trend-temp">Temperature</h3>{{template "sparkline" (sparklineFor $.Readings 194 "Temperature" "°C")}}</div>
-<div class="trend-card" role="group" aria-labelledby="trend-realloc"><h3 class="trend-title" id="trend-realloc">Reallocated Sectors</h3>{{template "sparkline" (sparklineFor $.Readings 5 "Reallocated Sectors" "sectors")}}</div>
-<div class="trend-card" role="group" aria-labelledby="trend-pending"><h3 class="trend-title" id="trend-pending">Pending Sectors</h3>{{template "sparkline" (sparklineFor $.Readings 197 "Pending Sectors" "sectors")}}</div>
+<div class="trend-card" role="group" aria-labelledby="trend-temp"><h3 class="trend-title" id="trend-temp">Temperature</h3>{{template "sparkline" (sparklineFor $.Disk $.Readings 194 "Temperature" "°C")}}</div>
+<div class="trend-card" role="group" aria-labelledby="trend-realloc"><h3 class="trend-title" id="trend-realloc">Reallocated Sectors</h3>{{template "sparkline" (sparklineFor $.Disk $.Readings 5 "Reallocated Sectors" "sectors")}}</div>
+<div class="trend-card" role="group" aria-labelledby="trend-pending"><h3 class="trend-title" id="trend-pending">Pending Sectors</h3>{{template "sparkline" (sparklineFor $.Disk $.Readings 197 "Pending Sectors" "sectors")}}</div>
 {{end}}
 </div>
 {{end}}

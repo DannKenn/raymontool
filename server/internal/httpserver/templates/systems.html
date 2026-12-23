@@ -1,0 +1,130 @@
+{{define "content"}}
+<div class="page-head">
+	<h1>all systems <span class="head-meta">{{len .Rows}} shown</span></h1>
+	<div class="head-actions">
+		<form method="get" action="/systems">
+			<label class="sr-only" for="system-filter">filter systems</label>
+			<input type="search" id="system-filter" name="q" value="{{.Query}}" placeholder="filter...">
+		</form>
+		<a class="btn btn-primary" href="/systems/new">+ add system</a>
+	</div>
+</div>
+
+<div class="table-wrap table-card stack systems" tabindex="0" role="region" aria-label="systems table">
+<table role="table">
+<caption class="sr-only">systems</caption>
+<tr role="row"><th role="columnheader" scope="col">system</th><th role="columnheader" scope="col">cpu</th><th role="columnheader" scope="col">memory</th><th role="columnheader" scope="col">disk (/)</th><th role="columnheader" scope="col">smart</th><th role="columnheader" scope="col">load avg</th><th role="columnheader" scope="col">net</th><th role="columnheader" scope="col">temp</th><th role="columnheader" scope="col">uptime</th></tr>
+{{range .Rows}}
+<tr role="row"{{if eq .Status "offline"}} class="row-stale"{{end}}>
+	<td role="cell" class="card-head mono" data-label="system"><span class="bay-led {{if eq .Status "offline"}}led-red{{else if eq .Status "pending"}}led-off{{end}}" aria-hidden="true"></span> <a href="{{.Href}}">{{.Name}}</a>{{if ne .Status "online"}} <span class="state-note">({{.Status}})</span>{{end}}</td>
+	{{if .Metrics}}
+	<td role="cell" data-label="cpu">{{if .Unread.CPU}}<span class="na">&mdash;</span>{{else}}{{printf "%.1f" .Metrics.CPUPercent}}% <meter min="0" max="100" low="65" high="90" optimum="0" value="{{printf "%.1f" .Metrics.CPUPercent}}" aria-label="cpu"></meter>{{end}}</td>
+	<td role="cell" data-label="memory">{{if .Unread.Mem}}<span class="na">&mdash;</span>{{else}}{{printf "%.1f" .MemPct}}% <meter min="0" max="100" low="65" high="90" optimum="0" value="{{printf "%.1f" .MemPct}}" aria-label="memory"></meter>{{end}}</td>
+	<td role="cell" data-label="disk (/)">{{if .Unread.Root}}<span class="na">&mdash;</span>{{else}}{{printf "%.1f" .RootPct}}% <meter min="0" max="100" low="65" high="90" optimum="0" value="{{printf "%.1f" .RootPct}}" aria-label="root filesystem"></meter>{{end}}</td>
+	{{else}}
+	<td role="cell" data-label="cpu"><span class="na">&mdash;</span></td><td role="cell" data-label="memory"><span class="na">&mdash;</span></td><td role="cell" data-label="disk (/)"><span class="na">&mdash;</span></td>
+	{{end}}
+	<td role="cell" data-label="smart">
+		{{if .Failed}}<span class="badge fail">{{.Failed}}/{{.Disks}} FAILED</span>
+		{{else if .Stale}}<span class="badge warn">{{.Stale}}/{{.Disks}} stale</span>
+		{{else if eq .Status "offline"}}<span class="badge na">{{.Disks}} disks</span>
+		{{else if .Disks}}<span class="badge pass">{{.Disks}} PASSED</span>
+		{{else}}<span class="badge na">no disks</span>{{end}}
+	</td>
+	{{if .Metrics}}
+	<td role="cell" class="mono" data-label="load avg">{{if .Unread.Load}}<span class="na">&mdash;</span>{{else}}{{range .Metrics.Load}}{{printf "%.2f" .}} {{end}}{{end}}</td>
+	<td role="cell" data-label="net">{{if .Unread.Net}}<span class="na">&mdash;</span>{{else}}{{.Metrics.NetBytesPerSec | bytesToHumanU}}/s{{end}}</td>
+	{{else}}
+	<td role="cell" data-label="load avg"><span class="na">&mdash;</span></td><td role="cell" data-label="net"><span class="na">&mdash;</span></td>
+	{{end}}
+	<td role="cell" data-label="temp">{{if .Temp}}{{.Temp}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+	<td role="cell" class="muted" data-label="uptime">{{if .Uptime}}{{.Uptime}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
+</tr>
+{{else}}
+<tr role="row"><td role="cell" colspan="9" class="muted">no system matches the filter</td></tr>
+{{end}}
+</table>
+</div>
+
+{{with .Add}}
+<div class="modal">
+	<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="add-title">
+		<div class="modal-head">
+			<h2 id="add-title">add system</h2>
+			<a class="modal-close" href="/systems" aria-label="close">&times;</a>
+		</div>
+		<form method="post" action="/systems">
+			<input type="hidden" name="token" value="{{.Token}}">
+			<input type="radio" class="tab-radio" id="tab-docker" name="method" value="docker" checked>
+			<label class="tab" for="tab-docker">docker</label>
+			<input type="radio" class="tab-radio" id="tab-binary" name="method" value="binary">
+			<label class="tab" for="tab-binary">binary</label>
+
+			<div class="field-grid">
+				<label for="system-name">name</label>
+				<input type="text" id="system-name" name="name" required maxlength="64" autofocus>
+				<span>server</span><code class="field">{{.ServerURL}}</code>
+				<span>port</span><code class="field">{{.Port}}</code>
+				<span>public key</span><code class="field">{{.Pin}}</code>
+				<span>token</span><code class="field">{{.Token}}</code>
+			</div>
+
+			<div class="panel-docker">
+				<p class="muted">Save the block as <code>docker-compose.yml</code> in a new folder on that machine and run <code>docker compose up -d</code>. The image already contains <code>smartctl</code>. While no release has published the image yet, save it inside a copy of the <code>agent/</code> folder instead: Docker then builds it there.</p>
+				<div class="copy-wrap"><pre class="copy" tabindex="0" aria-label="docker compose">services:
+  raymontool-agent:
+    image: ghcr.io/dannkenn/raymontool-agent:latest
+    build: .
+    container_name: raymontool-agent
+    restart: unless-stopped
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [SYS_RAWIO, SYS_ADMIN, DAC_READ_SEARCH]
+    device_cgroup_rules:
+      - "b *:* rw"
+      - "c *:* rw"
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - /dev:/dev
+      - /:/hostroot:ro,rslave
+      - raymontool-agent-state:/state
+    environment:
+      RAYMON_SERVER: "{{.ServerURL}}"
+      RAYMON_PIN: "{{.Pin}}"
+      RAYMON_TOKEN: "{{.Token}}"
+      RAYMON_ROOT: /hostroot
+    healthcheck:
+      test: ["CMD", "/raymontool-agent", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  raymontool-agent-state:</pre><button type="button" class="copy-btn" aria-label="copy" title="copy" hidden><svg class="icon-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg><svg class="icon-done" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button></div>
+			</div>
+			<div class="panel-binary">
+				<p class="muted">Install <code>smartmontools</code> on that machine first (Debian, Raspberry Pi OS: <code>sudo apt-get install smartmontools</code>). Then download the agent there:</p>
+				<div class="copy-wrap"><pre class="copy" tabindex="0" aria-label="download commands">mkdir -p raymontool-agent && cd raymontool-agent
+case $(uname -m) in x86_64) a=amd64 ;; aarch64) a=arm64 ;; armv7l|armv8l) a=armv7 ;; *) a=unsupported ;; esac
+for f in raymontool-agent-linux-$a SHA256SUMS install-agent.sh uninstall-agent.sh raymontool-agent.service; do
+  curl -fLO https://github.com/DannKenn/raymontool/releases/latest/download/$f
+done
+chmod +x ./*.sh</pre><button type="button" class="copy-btn" aria-label="copy" title="copy" hidden><svg class="icon-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg><svg class="icon-done" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button></div>
+				<p class="muted">Then run this in the same folder and paste the token above when asked:</p>
+				<div class="copy-wrap"><pre class="copy" tabindex="0" aria-label="install command">sudo ./install-agent.sh '{{.ServerURL}}' {{.Pin}}</pre><button type="button" class="copy-btn" aria-label="copy" title="copy" hidden><svg class="icon-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg><svg class="icon-done" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button></div>
+			</div>
+
+			<div class="modal-actions">
+				<span class="muted">copy before adding: the token is not shown again</span>
+				<button type="submit" class="btn-primary">add system</button>
+			</div>
+		</form>
+		<p id="copy-status" class="copy-status" role="status" hidden></p>
+	</div>
+</div>
+<script src="/copy.js" defer></script>
+{{end}}
+{{end}}

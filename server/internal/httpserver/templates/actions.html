@@ -1,5 +1,5 @@
 {{define "content"}}
-{{template "disk_header" (diskTab .Disk "actions" 0)}}
+{{template "disk_header" (diskTab .Disk "actions" .PendingCount)}}
 
 {{if not .CollectorReachable}}
 <div class="temp-warning temp-red" role="alert">
@@ -7,7 +7,7 @@
 </div>
 {{else}}
 <p class="muted">
-	Actions run on the collector's next hourly tick, not immediately. Collector: <span class="pass">reachable now</span>.
+	Actions are sent to the collector right away; if that fails they run on its next hourly tick. Collector: <span class="pass">reachable now</span>.
 </p>
 {{end}}
 
@@ -18,13 +18,13 @@
 		<div class="norm-bar wide" role="progressbar" aria-label="self-test progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{sub100 .ActiveSelfTest.RemainingPercent}}"><div class="norm-fill ok pct-{{pctBucket (sub100 .ActiveSelfTest.RemainingPercent)}}"></div></div>
 		<span class="norm-num mono">{{sub100 .ActiveSelfTest.RemainingPercent}}%</span>
 	</div>
-	<p class="muted selftest-note">This page is refreshing every 10s while a test is running. Starting another test would fail (smartctl refuses without <code>-t force</code>, which this app deliberately never passes since it would silently discard the progress above) &mdash; abort it first if you need to start a different one now.</p>
+	<p class="muted selftest-note">{{if .AutoRefresh}}This page is refreshing every {{.RefreshSeconds}}s while a test is running.{{else}}Auto-refresh is off; reload to see progress.{{end}} Starting another test would fail (smartctl refuses without <code>-t force</code>, which this app deliberately never passes since it would silently discard the progress above) &mdash; abort it first if you need to start a different one now.</p>
 </div>
 {{end}}
 
 <div class="action-group">
 	<h2 class="group-title">self-test</h2>
-	<form class="action-split" method="post" action="/disks/{{.Disk.DiskID}}/actions">
+	<form class="action-split" method="post" action="/disks/{{pathEscape .Disk.DiskID}}/actions">
 		<div class="action-btn-cluster">
 			<button type="submit" name="action" value="test_short"{{if .ActiveSelfTest}} disabled{{end}}>short self-test</button>
 			<button type="submit" name="action" value="test_long"{{if .ActiveSelfTest}} disabled{{end}}>long self-test</button>
@@ -32,7 +32,7 @@
 		</div>
 		<button type="submit" name="action" value="test_abort"{{if not .ActiveSelfTest}} disabled{{end}}>abort running test</button>
 	</form>
-	<form class="block action-split" method="post" action="/disks/{{.Disk.DiskID}}/daily-selftest">
+	<form class="block action-split" method="post" action="/disks/{{pathEscape .Disk.DiskID}}/daily-selftest">
 		<label>
 			<input type="checkbox" name="enabled" value="1" {{if .Disk.DailySelfTestEnabled}}checked{{end}}>
 			Run a short self-test automatically once a day (02:00 UTC)
@@ -45,14 +45,14 @@
 	<h2 class="group-title">drive-managed logging</h2>
 	<div class="action-pair">
 		<span class="action-pair-label">Autosave</span>
-		<form class="seg-group" method="post" action="/disks/{{.Disk.DiskID}}/actions">
+		<form class="seg-group" method="post" action="/disks/{{pathEscape .Disk.DiskID}}/actions">
 			<button type="submit" name="action" value="saveauto_on">on</button>
 			<button type="submit" name="action" value="saveauto_off">off</button>
 		</form>
 	</div>
 	<div class="action-pair">
 		<span class="action-pair-label">Offline-auto</span>
-		<form class="seg-group" method="post" action="/disks/{{.Disk.DiskID}}/actions">
+		<form class="seg-group" method="post" action="/disks/{{pathEscape .Disk.DiskID}}/actions">
 			<button type="submit" name="action" value="offlineauto_on">on</button>
 			<button type="submit" name="action" value="offlineauto_off">off</button>
 		</form>
@@ -62,10 +62,10 @@
 <div class="action-group">
 	<h2 class="group-title">SMART monitoring</h2>
 	<div class="action-split">
-		<form method="post" action="/disks/{{.Disk.DiskID}}/actions">
+		<form method="post" action="/disks/{{pathEscape .Disk.DiskID}}/actions">
 			<button type="submit" name="action" value="smart_on">enable SMART</button>
 		</form>
-		<a href="/disks/{{.Disk.DiskID}}/actions/confirm?action=smart_off" class="btn fail">disable SMART&hellip;</a>
+		<a href="/disks/{{pathEscape .Disk.DiskID}}/actions/confirm?action=smart_off" class="btn fail">disable SMART&hellip;</a>
 	</div>
 </div>
 

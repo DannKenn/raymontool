@@ -1,10 +1,13 @@
 package httpserver
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
+	"raymontool/internal/fleet"
 	"raymontool/internal/lib"
 	"raymontool/internal/store"
 )
@@ -24,20 +27,35 @@ func (s *Server) loadDiskActionsViewData(disk *store.DiskSummary, r *http.Reques
 	if err != nil {
 		return nil, fmt.Errorf("list recent actions: %w", err)
 	}
-	actionHistoryPageInfo := newPageInfo("/disks/"+diskID+"/actions", "page", actionsPage, len(actionHistory))
+	actionHistoryPageInfo := newPageInfo(diskPath(diskID)+"/actions", "page", actionsPage, len(actionHistory))
 	actionHistory = trimToPage(actionHistory)
-	activeSelfTest, err := s.db.GetActiveSelfTest(disk.ID)
+	activeSelfTest, err := s.activeSelfTest(disk)
 	if err != nil {
 		return nil, fmt.Errorf("get active self-test: %w", err)
 	}
-	_, collectorErr := fetchCollectorRSS(r.Context())
+	// note: a remote disk's actions are run by its agent, not by the local collector.
+	var collectorErr error
+	reachable := false
+	if fleet.IsRemote(diskID) {
+		if reachable, err = s.systemOnline(diskID); err != nil {
+			return nil, err
+		}
+	} else {
+		_, collectorErr = fetchCollectorRSS(r.Context())
+		reachable = collectorErr == nil
+	}
+	pending, err := s.pendingCount(diskID)
+	if err != nil {
+		return nil, err
+	}
 	data := &diskActionsView{
+		PendingCount:       pending,
 		pageView:           pageView{Title: diskID + " — actions"},
 		Disk:               disk,
 		ActionHistory:      actionHistory,
 		ActionHistoryPage:  actionHistoryPageInfo,
 		ActiveSelfTest:     activeSelfTest,
-		CollectorReachable: collectorErr == nil,
+		CollectorReachable: reachable,
 	}
 	if activeSelfTest == nil {
 		// note: no timer without a running self-test.
@@ -65,6 +83,37 @@ func (s *Server) handleDiskActions(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "actions", data)
 }
 
+// diskPath is the URL path of a disk's page.
+//
+// note: escaped.
+// why: udev names may hold "#" or "\", which would cut the URL or be turned
+// into "/" by the browser.
+func diskPath(diskID string) string { return "/disks/" + url.PathEscape(diskID) }
+
+// activeSelfTest is the disk's running self-test, nil for none.
+//
+// note: the disk of an offline remote system has none.
+// why: the stored status is from before the system went away; nothing would
+// ever clear it, and it would block new actions.
+func (s *Server) activeSelfTest(disk *store.DiskSummary) (*store.ActiveSelfTest, error) {
+	if fleet.IsRemote(disk.DiskID) {
+		online, err := s.systemOnline(disk.DiskID)
+		if err != nil || !online {
+			return nil, err
+		}
+	}
+	return s.db.GetActiveSelfTest(disk.ID)
+}
+
+// pendingCount is the number shown on the "actions" tab of every disk page.
+func (s *Server) pendingCount(diskID string) (int, error) {
+	pending, err := s.db.ListPendingActions(diskID)
+	if err != nil {
+		return 0, fmt.Errorf("list pending actions: %w", err)
+	}
+	return len(pending), nil
+}
+
 // handleSetDailySelfTest is the actions page's daily-short-self-test
 // opt-in toggle — see store.SetDailySelfTestEnabled and
 // cmd/raymontool's dailySelfTestScheduler.
@@ -81,7 +130,7 @@ func (s *Server) handleSetDailySelfTest(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.db.Logger().Info("httpserver: daily self-test toggled", "disk", diskID, "enabled", enabled)
-	http.Redirect(w, r, "/disks/"+diskID+"/actions", http.StatusSeeOther)
+	http.Redirect(w, r, diskPath(diskID)+"/actions", http.StatusSeeOther)
 }
 
 // handleActionConfirm is a no-JS confirmation step for destructive actions
@@ -90,7 +139,9 @@ func (s *Server) handleSetDailySelfTest(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleActionConfirm(w http.ResponseWriter, r *http.Request) {
 	diskID := r.PathValue("id")
 	action := r.URL.Query().Get("action")
-	if !store.ValidActions[action] {
+	// note: only smart_off has a confirmation step.
+	// why: the page text is about disabling SMART; showing it for another action would mislead.
+	if action != "smart_off" {
 		http.Error(w, "invalid action", http.StatusBadRequest)
 		return
 	}
@@ -100,11 +151,11 @@ func (s *Server) handleActionConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, r, "confirm", &confirmView{
 		pageView:     pageView{Title: "confirm — disable SMART on " + disk.DiskID},
-		Message:      fmt.Sprintf(`Disable SMART on %s? Monitoring will stop reporting attribute data on this disk until SMART is re-enabled with the "SMART on" action.`, disk.DiskID),
-		FormAction:   "/disks/" + diskID + "/actions",
+		Message:      fmt.Sprintf(`Disable SMART on %s? Monitoring will stop reporting attribute data on this disk until SMART is re-enabled with the "enable SMART" action.`, disk.DiskID),
+		FormAction:   diskPath(diskID) + "/actions",
 		Action:       action,
 		ConfirmLabel: "yes, disable SMART",
-		CancelURL:    "/disks/" + diskID,
+		CancelURL:    diskPath(diskID) + "/actions",
 	})
 }
 
@@ -137,7 +188,7 @@ func (s *Server) handleEnqueueAction(w http.ResponseWriter, r *http.Request) {
 	// deliberately never passes — it would silently discard whatever
 	// percentage of the in-progress test had already completed.
 	if newSelfTestActions[action] {
-		active, err := s.db.GetActiveSelfTest(disk.ID)
+		active, err := s.activeSelfTest(disk)
 		if err != nil {
 			s.db.Logger().Error("httpserver: get active self-test", "disk", diskID, "err", err)
 			lib.Fail(w, r, err, http.StatusInternalServerError)
@@ -162,12 +213,21 @@ func (s *Server) handleEnqueueAction(w http.ResponseWriter, r *http.Request) {
 	// next tick with zero feedback in the meantime. Best-effort: an
 	// unreachable collector here doesn't fail the request, the action is
 	// already safely enqueued and will still run on the next tick.
-	if err := triggerCollectorNow(r.Context()); err != nil {
-		s.db.Logger().Warn("httpserver: trigger collector after enqueue", "disk", diskID, "action", action, "err", err)
+	// note: a remote agent picks the action up with its next report (30 s).
+	if !fleet.IsRemote(diskID) {
+		// note: the pass outlasts the server's write timeout when a disk has to
+		// spin up, so the deadline is extended and the wait bounded.
+		s.extendWriteDeadline(w)
+		ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+		// note: cancels only the wait for the collector.
+		defer cancel()
+		if err := triggerCollectorNow(ctx); err != nil {
+			s.db.Logger().Warn("httpserver: trigger collector after enqueue", "disk", diskID, "action", action, "err", err)
+		}
 	}
 	// Back to the actions page, not the disk's main page — that's where the
 	// button was clicked, and where the pending-request history (with the
 	// row this just created) is visible. Redirecting to the disk homepage
 	// instead lost that context entirely.
-	http.Redirect(w, r, "/disks/"+diskID+"/actions", http.StatusSeeOther)
+	http.Redirect(w, r, diskPath(diskID)+"/actions", http.StatusSeeOther)
 }

@@ -118,13 +118,15 @@ func sparkline(points []point, title, unit string, w, h int) Sparkline {
 	// signal: Trend carries the same fact as words.
 	color := "var(--accent-dim)"
 	trend := "flat"
-	switch {
-	case points[last].V > points[first].V:
+	// note: two plain ifs, not a switch with expression cases (exclusive by construction).
+	// why: Go's coverage tool does not instrument case expressions.
+	if points[last].V > points[first].V {
 		trend = "rising"
 		if span > 0 {
 			color = "var(--led-amber)"
 		}
-	case points[last].V < points[first].V:
+	}
+	if points[last].V < points[first].V {
 		trend = "falling"
 	}
 
@@ -150,10 +152,6 @@ func sparkline(points []point, title, unit string, w, h int) Sparkline {
 		slotW := barW + barGap
 		when := time.Unix(p.At, 0).UTC().Format("2006-01-02 15:04 UTC")
 
-		barColor := color
-		if unit == "°C" && !p.Missing && p.V >= 55 {
-			barColor = "var(--led-red)"
-		}
 		bars = append(bars, SparklineBar{
 			X:       float64(i) * slotW,
 			Y:       float64(h) - barH,
@@ -164,7 +162,7 @@ func sparkline(points []point, title, unit string, w, h int) Sparkline {
 			V:       p.V,
 			Missing: p.Missing,
 			When:    when,
-			Color:   barColor,
+			Color:   color,
 		})
 		// Rows run newest first (prepend order): the latest value is what a
 		// reader wants first, and it matches every other log list in the UI.
@@ -190,6 +188,16 @@ func sparkline(points []point, title, unit string, w, h int) Sparkline {
 		Capped:  total > len(points),
 		Bars:    bars,
 		Rows:    rows,
+	}
+}
+
+// markRed colors the bars of a temperature chart that reach the disk's
+// configured red threshold.
+func (s *Sparkline) markRed(d *store.DiskSummary) {
+	for i, bar := range s.Bars {
+		if !bar.Missing && store.TempLevel(d.Protocol, bar.V, d.Thresholds) == "red" {
+			s.Bars[i].Color = "var(--led-red)"
+		}
 	}
 }
 

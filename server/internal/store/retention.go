@@ -65,6 +65,11 @@ func (db *DB) ClearDiskReadings(diskRowID int64) error {
 	if _, err := tx.ExecContext(context.Background(), `DELETE FROM weekly_aggregated WHERE disk_id = ?`, diskRowID); err != nil {
 		return fmt.Errorf("clear readings: clear aggregation markers: %w", err)
 	}
+	// note: PruneReadings keeps summaries as long-term history; an explicit clear does not.
+	// why: the button promises to delete this disk's history, e.g. after a drive swap.
+	if _, err := tx.ExecContext(context.Background(), `DELETE FROM weekly_summary WHERE disk_id = ?`, diskRowID); err != nil {
+		return fmt.Errorf("clear readings: clear weekly summaries: %w", err)
+	}
 	return tx.Commit()
 }
 

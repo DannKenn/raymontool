@@ -1,5 +1,5 @@
 {{define "content"}}
-{{template "disk_header" (diskTab .Disk "history" 0)}}
+{{template "disk_header" (diskTab .Disk "history" .PendingCount)}}
 
 <div class="table-wrap table-card stack dense" tabindex="0" role="region" aria-label="recent readings table">
 <table role="table">
@@ -13,7 +13,7 @@
 {{range .Readings}}
 <tr role="row">
 	<td role="cell" class="muted card-head full mono" data-label="time (UTC)">{{.CollectedAt | unixToTimeShort}}</td>
-	<td role="cell" data-label="health">{{if .SmartPassed}}<span class="badge pass health-badge">PASSED</span>{{else}}<span class="badge fail health-badge">FAILED</span>{{end}}</td>
+	<td role="cell" data-label="health">{{if .SmartUnknown}}<span class="badge na badge-up health-badge">unknown</span>{{else if .SmartPassed}}<span class="badge pass health-badge">PASSED</span>{{else}}<span class="badge fail health-badge">FAILED</span>{{end}}</td>
 	<td role="cell" class="num mono" data-label="temp">{{if attrOK .Attrs 194}}{{$t := attrRaw .Attrs 194}}<span class="{{tempClassFor $.Disk $t}}">{{$t}}&deg;C</span>{{else}}<span class="na">&mdash;</span>{{end}}</td>
 	<td role="cell" class="num mono" data-label="power-on hrs">{{if attrOK .Attrs 9}}{{formatIntVal (attrRaw .Attrs 9)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
 	<td role="cell" class="num mono" data-label="percentage used">{{if attrOK .Attrs 9004}}{{formatIntVal (attrRaw .Attrs 9004)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
@@ -23,7 +23,7 @@
 	<td role="cell" class="num mono" data-label="media errors">{{if attrOK .Attrs 9012}}{{formatIntVal (attrRaw .Attrs 9012)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
 </tr>
 {{else}}
-<tr role="row"><td role="cell" colspan="9" class="muted">No readings yet.</td></tr>
+<tr role="row"><td role="cell" colspan="9" class="muted">{{if gt $.Page.Page 1}}No readings on this page.{{else}}No readings yet.{{end}}</td></tr>
 {{end}}
 {{else}}
 <tr role="row">
@@ -33,7 +33,7 @@
 {{range .Readings}}
 <tr role="row">
 	<td role="cell" class="muted card-head full mono" data-label="time (UTC)">{{.CollectedAt | unixToTimeShort}}</td>
-	<td role="cell" data-label="health">{{if .SmartPassed}}<span class="badge pass health-badge">PASSED</span>{{else}}<span class="badge fail health-badge">FAILED</span>{{end}}</td>
+	<td role="cell" data-label="health">{{if .SmartUnknown}}<span class="badge na badge-up health-badge">unknown</span>{{else if .SmartPassed}}<span class="badge pass health-badge">PASSED</span>{{else}}<span class="badge fail health-badge">FAILED</span>{{end}}</td>
 	<td role="cell" class="num mono" data-label="temp">{{if attrOK .Attrs 194}}{{$t := attrRaw .Attrs 194}}<span class="{{tempClassFor $.Disk $t}}">{{$t}}&deg;C</span>{{else}}<span class="na">&mdash;</span>{{end}}</td>
 	<td role="cell" class="num mono" data-label="power-on hrs">{{if attrOK .Attrs 9}}{{formatIntVal (attrRaw .Attrs 9)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
 	<td role="cell" class="num mono" data-label="id1">{{if attrOK .Attrs 1}}{{formatIntVal (attrRaw .Attrs 1)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
@@ -43,7 +43,7 @@
 	<td role="cell" class="num mono" data-label="id199">{{if attrOK .Attrs 199}}{{formatIntVal (attrRaw .Attrs 199)}}{{else}}<span class="na">&mdash;</span>{{end}}</td>
 </tr>
 {{else}}
-<tr role="row"><td role="cell" colspan="9" class="muted">No readings yet.</td></tr>
+<tr role="row"><td role="cell" colspan="9" class="muted">{{if gt $.Page.Page 1}}No readings on this page.{{else}}No readings yet.{{end}}</td></tr>
 {{end}}
 {{end}}
 </table>
@@ -54,9 +54,9 @@
 	<div class="action-split">
 		<div class="danger-info">
 			<h2 class="group-title">clear readings</h2>
-			<p class="muted">Deletes all reading history for this disk, including the SMART attribute snapshots and any self-test/error/temperature log rows tied to them. Not undoable.</p>
+			<p class="muted">Deletes all reading history and weekly summaries for this disk, including the SMART attribute snapshots and any self-test/error/temperature log rows tied to them. Not undoable.</p>
 		</div>
-		<a href="/disks/{{.Disk.DiskID}}/history/clear/confirm" class="btn fail">clear readings&hellip;</a>
+		<a href="/disks/{{pathEscape .Disk.DiskID}}/history/clear/confirm" class="btn fail">clear readings&hellip;</a>
 	</div>
 </div>
 {{end}}

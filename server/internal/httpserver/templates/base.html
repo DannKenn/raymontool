@@ -8,6 +8,13 @@
 {{if .AutoRefresh}}<meta http-equiv="refresh" content="{{.RefreshSeconds}}; url={{.RefreshURL}}">{{end}}
 <title>raymontool{{if .Title}} &middot; {{.Title}}{{end}}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="RaymonTool">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+{{range .ThemeColors}}<meta name="theme-color" content="{{.Color}}"{{with .Media}} media="{{.}}"{{end}}>{{end}}
 <style>
 	:root {
 		color-scheme: light dark; /* System: the browser picks per OS; native controls/scrollbars follow */
@@ -35,6 +42,8 @@
 		--warn-bg-yellow: #2a2004;
 		--warn-bg-red: #2a0e0e;
 		--info-bg-prefail: #241f33; /* faint purple tint, matches --accent — a category marker, not an alarm color, unlike the yellow/red warning backgrounds */
+		--info-blue: #7cc4ff; /* informational notes: nothing to act on, unlike amber/red */
+		--info-bg-blue: #0c2236;
 		--font-mono: ui-monospace, "SF Mono", "IBM Plex Mono", Consolas, monospace;
 		--font-body: var(--font-mono); /* phones switch this to the system sans (see the compact block); monospace stays on ids/raw values/code */
 	}
@@ -69,6 +78,8 @@
 		--warn-bg-yellow: #fff0c9;
 		--warn-bg-red: #fbe3e1;
 		--info-bg-prefail: #ece6fa;
+		--info-blue: #0b5394;
+		--info-bg-blue: #e3f0fc;
 	}
 	@media (prefers-color-scheme: light) {
 		:root:not([data-theme]) {
@@ -92,6 +103,8 @@
 			--warn-bg-yellow: #fff0c9;
 			--warn-bg-red: #fbe3e1;
 			--info-bg-prefail: #ece6fa;
+			--info-blue: #0b5394;
+			--info-bg-blue: #e3f0fc;
 		}
 	}
 	/* ===== end color mode ===== */
@@ -162,15 +175,15 @@
 	}
 	/* first tab stop: jumps past the nav straight to <main> (WCAG 2.4.1) */
 	.skip-link {
-		position: absolute; left: 0.5rem; top: -4rem; z-index: 10;
+		position: absolute; left: max(0.5rem, env(safe-area-inset-left)); top: -4rem; z-index: 10;
 		background: var(--panel-2); color: var(--text); border: 2px solid var(--accent);
 		border-radius: 3px; padding: 0.5rem 0.9rem;
 	}
-	.skip-link:focus { top: 0.5rem; }
+	.skip-link:focus { top: calc(0.5rem + env(safe-area-inset-top)); }
 
 	nav, .topbar {
 		display: flex; flex-wrap: nowrap; gap: 1.2rem; align-items: center;
-		padding: 0.9rem max(2rem, env(safe-area-inset-right)) 0.9rem max(2rem, env(safe-area-inset-left)); border-bottom: 1px solid var(--rule);
+		padding: calc(0.9rem + env(safe-area-inset-top)) max(2rem, env(safe-area-inset-right)) 0.9rem max(2rem, env(safe-area-inset-left)); border-bottom: 1px solid var(--rule);
 		overflow-x: auto;
 		background: var(--panel);
 		font-family: ui-sans-serif, "IBM Plex Sans Condensed", sans-serif;
@@ -441,6 +454,7 @@
 	.temp-warning { margin-top: 0.5rem; padding: 0.7rem 1rem; border-radius: 3px; border-left: 3px solid; }
 	.temp-warning.temp-yellow { background: var(--warn-bg-yellow); border-color: var(--led-amber); }
 	.temp-warning.temp-red { background: var(--warn-bg-red); border-color: var(--led-red); }
+	.temp-warning.info-note { background: var(--info-bg-blue); border-color: var(--info-blue); }
 
 	.sparkline { display: block; margin: 0.3rem 0; }
 	.trend-val { font-size: 1.1rem; font-weight: 700; }
@@ -573,6 +587,43 @@
 	.theme-form button { padding: 0.28rem 0.75rem; font-size: 0.78rem; min-height: 1.9rem; background: var(--panel); border-color: var(--rule); color: var(--muted); }
 	.theme-form button[aria-pressed="true"] { background: var(--info-bg-prefail); border-color: var(--accent); color: var(--text); font-weight: 700; }
 	.btn-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+	.remove-system { align-items: center; justify-content: space-between; gap: 0.8rem 1.5rem; margin-top: 1.5rem; padding: 0.8rem 1rem; border: 1px solid var(--rule); border-radius: 6px; }
+	.remove-system label { display: flex; align-items: center; gap: 0.3rem; margin: 0; cursor: pointer; }
+	.remove-system input { flex: none; }
+	.remove-system button { margin: 0; }
+	@media (min-width: 900px) {
+		.table-card.systems th, .table-card.systems td { padding-left: 0.4rem; padding-right: 0.4rem; white-space: nowrap; font-size: 0.8rem; }
+		.systems meter { width: 2.4rem; }
+		.table-card.bays th, .table-card.bays td { padding-left: 0.45rem; padding-right: 0.45rem; font-size: 0.82rem; }
+	}
+	/* why: with the free-space column the disk list is wider than a narrow desktop window; the date wraps first. */
+	@media (min-width: 900px) and (max-width: 1150px) {
+		.table-card.bays th, .table-card.bays td { padding-left: 0.3rem; padding-right: 0.3rem; font-size: 0.78rem; }
+		.table-card.bays th:last-child, .table-card.bays td:last-child { white-space: normal; }
+	}
+	.modal { position: fixed; inset: 0; z-index: 20; display: flex; padding: 1rem; overflow: auto; background: rgba(0, 0, 0, 0.55); }
+	.modal-card { width: min(48rem, 100%); margin: auto; padding: 1.1rem 1.3rem; background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; }
+	.modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.8rem; }
+	.modal-head h2 { margin: 0; }
+	.modal-close { font-size: 1.5rem; line-height: 1; padding: 0.2rem 0.5rem; color: var(--muted); }
+	.tab-radio { position: absolute; opacity: 0; }
+	.tab { display: inline-block; width: calc(50% - 0.5rem); padding: 0.45rem; text-align: center; cursor: pointer; border: 1px solid var(--rule); border-radius: 6px; color: var(--muted); }
+	.tab-radio:checked + .tab { color: var(--text); font-weight: 700; background: var(--info-bg-prefail); border-color: var(--accent); }
+	.tab-radio:focus-visible + .tab { outline: 2px solid var(--accent); outline-offset: 2px; }
+	.field-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.55rem 0.9rem; align-items: center; margin: 1rem 0; text-align: right; }
+	.field-grid input, .field-grid .field { width: 100%; text-align: left; }
+	.field { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 0.4rem 0.6rem; border: 1px solid var(--rule); border-radius: 6px; user-select: all; }
+	pre.copy { white-space: pre-wrap; overflow-wrap: anywhere; padding: 0.7rem; border: 1px solid var(--rule); border-radius: 6px; font-size: 0.78rem; user-select: all; }
+	.copy-wrap { position: relative; }
+	.copy-wrap pre.copy { padding-right: 3rem; }
+	.copy-btn { position: absolute; top: 0.5rem; right: 0.5rem; padding: 0.35rem; line-height: 0; }
+	.copy-btn[hidden], .copy-btn .icon-done, .copy-btn.copied .icon-copy, .copy-status[hidden] { display: none; }
+	.copy-btn.copied .icon-done { display: inline; }
+	.copy-btn svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+	.copy-status { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); z-index: 100; margin: 0; padding: 0.55rem 1rem; background: var(--panel); border: 1px solid var(--accent); border-radius: 6px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.3); }
+	.panel-binary, #tab-binary:checked ~ .panel-docker { display: none; }
+	#tab-binary:checked ~ .panel-binary { display: block; }
+	.modal-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; margin-top: 0.8rem; }
 	.confirm-card {
 		max-width: 34rem; margin: 2.5rem auto;
 		background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 1.5rem;
@@ -580,7 +631,7 @@
 	.confirm-card h1 { margin-bottom: 0.8rem; }
 	.confirm-card .btn-row { justify-content: flex-end; margin-top: 1.2rem; }
 	body.bare-page { min-height: 100vh; display: flex; flex-direction: column; }
-	body.bare-page .page { flex: 1; display: flex; flex-direction: column; width: 100%; }
+	body.bare-page .page { flex: 1; display: flex; flex-direction: column; width: 100%; padding-top: calc(1.5rem + env(safe-area-inset-top)); } /* no nav here to clear the status bar */
 	body.bare-page main { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-bottom: 6vh; }
 	body.bare-page .app-footer { justify-content: center; }
 	body.bare-page .footer-meta { margin-left: 0; }
@@ -626,6 +677,7 @@
 		:root { --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
 		body { font-size: 1rem; line-height: 1.55; }
 		.page { padding: 1rem max(1rem, env(safe-area-inset-right)) calc(2rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left)); }
+		body.bare-page .page { padding-top: calc(1rem + env(safe-area-inset-top)); }
 		h1 { font-size: 1.35rem; line-height: 1.25; margin-bottom: 0.5rem; }
 		h2 { font-size: 0.875rem; margin: 1.8rem 0 0.6rem; }
 		.muted, .field-note { font-size: 0.9375rem; }
@@ -637,7 +689,7 @@
 			linear-gradient(to left, rgba(128, 128, 128, 0.45), transparent) right center / 0.6rem 100% no-repeat scroll; }
 
 		/* --- header: three page links on the left, logout pushed to the right --- */
-		nav, .topbar { padding-top: 0; padding-bottom: 0; gap: 0.75rem; overflow-x: visible; }
+		nav, .topbar { padding-top: env(safe-area-inset-top); padding-bottom: 0; gap: 0.75rem; overflow-x: visible; }
 		.topbar { min-height: 2.75rem; }
 		nav form.logout-form { margin-left: auto; }
 		nav a { justify-content: center; text-align: center; min-height: 2.75rem; padding: 0 0.25rem; font-size: 0.8125rem; letter-spacing: 0.06em; }
@@ -661,7 +713,7 @@
 		.pager a { min-height: 2.75rem; padding: 0 0.75rem; }
 
 		/* --- refresh bar and footer: one 44px summary line, stacked controls in a grid --- */
-		.refresh-bar { width: 100%; justify-content: center; font-size: 0.875rem; }
+		.refresh-bar { width: 100%; flex-wrap: wrap; justify-content: center; font-size: 0.875rem; }
 		.refresh-bar form { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.5rem; width: 100%; }
 		.refresh-bar select, .refresh-bar button { font-size: 1rem; min-height: 2.75rem; padding: 0.5rem 0.75rem; }
 		nav .theme-form { grid-row: 3; grid-column: 1 / -1; margin: 0; padding: 0.45rem 0 0.6rem; border-top: 1px solid var(--rule); }
@@ -721,7 +773,7 @@
 		}
 		.page-head { align-items: flex-start; }
 		.disk-sub { white-space: normal; overflow-wrap: anywhere; }
-		.stack td.ellipsis, .stack td.ellipsis > a:not(.btn), .stack .id-head, .stack .id-tail { max-width: 100%; overflow: visible; white-space: normal; overflow-wrap: anywhere; display: inline; }
+		.stack td.ellipsis, .stack td.ellipsis > a:not(.btn), .stack .id-head, .stack .id-tail { max-width: 100%; overflow: visible; white-space: normal; overflow-wrap: anywhere; display: inline; padding: 0.25rem 0; }
 		.stack th.num, .stack td.num { text-align: left; }
 		.stack.dense td { flex-basis: 4.5rem; }
 		.stack td.full, .stack td[colspan], .stack th[scope="row"] { flex-basis: 100%; }
@@ -737,7 +789,7 @@
 		.stack td.mono { font-size: 0.9375rem; }
 		.stack td a:not(.btn) { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0; }
 		.stack td.actions { display: flex; gap: 0.5rem; }
-		.stack td.actions .btn { flex: 1 1 0; margin: 0; }
+		.stack td.actions .btn { flex: 1 1 0; margin: 0; overflow-wrap: normal; white-space: nowrap; }
 		.stack tr.row-warn { background: var(--warn-bg-yellow); }
 		.stack tr.row-bad { background: var(--warn-bg-red); }
 		.stack tr.prefail { background: var(--info-bg-prefail); }
@@ -778,13 +830,13 @@
 </head>
 <body{{if .Bare}} class="bare-page"{{end}}>
 <a class="skip-link" href="#main">skip to main content</a>
-{{if not .Bare}}<nav aria-label="main"><a href="/"{{if eq .Nav "disks"}} aria-current="page"{{end}}>disks</a><a href="/backups"{{if eq .Nav "backups"}} aria-current="page"{{end}}>backups</a><a href="/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}>settings</a><form class="logout-form" method="post" action="/logout"><button type="submit">logout</button></form></nav>{{end}}
+{{if not .Bare}}<nav aria-label="main"><a href="/systems"{{if eq .Nav "systems"}} aria-current="page"{{end}}>systems</a><a href="/backups"{{if eq .Nav "backups"}} aria-current="page"{{end}}>backups</a><a href="/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}>settings</a><form class="logout-form" method="post" action="/logout"><button type="submit">logout</button></form></nav>{{end}}
 <div class="page">
 <main id="main" tabindex="-1">
 {{template "content" .}}
 </main>
 <footer class="app-footer">
-{{if not .Bare}}
+{{if not (or .Bare .NoStats)}}
 <div class="footer-stats" aria-label="system status">
 	<span class="footer-stat"><span class="status-dot dot-ok" aria-hidden="true"></span> server {{.System.ServerRSSBytes | bytesToHumanU}}</span>
 	<span class="footer-sep" aria-hidden="true">&middot;</span>
@@ -814,22 +866,23 @@
 {{define "theme_form"}}<form class="theme-form" method="post" action="/prefs/theme" role="group" aria-label="theme"><input type="hidden" name="next" value="{{.CurrentURL}}">{{range .ThemeChoices}}<button type="submit" name="theme" value="{{.Value}}" aria-pressed="{{if eq .Value $.ThemeSelected}}true{{else}}false{{end}}">{{.Label}}</button>{{end}}</form>{{end}}
 
 {{define "disk_header"}}
-<a href="/" class="breadcrumb-back">&larr; disks</a>
+<a href="{{systemHref .Disk.DiskID}}" class="breadcrumb-back">&larr; disks</a>
 <div class="disk-title-row">
 	<h1>{{.Disk.DiskID}}</h1>
 	<div class="disk-badges">
 		{{if not .Disk.HasReading}}<span class="badge na badge-up health-badge">no data</span>
+		{{else if .Disk.LatestSmartUnknown}}<span class="badge na badge-up health-badge">unknown</span>
 		{{else if .Disk.LatestSmartPassed}}<span class="badge pass health-badge">PASSED</span>
 		{{else}}<span class="badge fail health-badge">FAILED</span>{{end}}
 		{{if .Disk.PowerMode}}<span class="badge na power-badge"><span class="power-dot {{.Disk.PowerModeClass}}" aria-hidden="true"></span>{{.Disk.PowerMode}}</span>{{end}}
 	</div>
 </div>
 <div class="subnav" role="group" aria-label="disk pages">
-	<a href="/disks/{{.Disk.DiskID}}"{{if eq .Tab "overview"}} aria-current="true"{{end}}>overview</a>
-	<a href="/disks/{{.Disk.DiskID}}/history"{{if eq .Tab "history"}} aria-current="true"{{end}}>recent readings</a>
-	<a href="/disks/{{.Disk.DiskID}}/weekly"{{if eq .Tab "weekly"}} aria-current="true"{{end}}>weekly summary</a>
-	<a href="/disks/{{.Disk.DiskID}}/logs"{{if eq .Tab "logs"}} aria-current="true"{{end}}>logs</a>
-	<a href="/disks/{{.Disk.DiskID}}/actions"{{if eq .Tab "actions"}} aria-current="true"{{end}}>actions{{if .PendingCount}} ({{.PendingCount}} pending){{end}}</a>
+	<a href="/disks/{{pathEscape .Disk.DiskID}}"{{if eq .Tab "overview"}} aria-current="true"{{end}}>overview</a>
+	<a href="/disks/{{pathEscape .Disk.DiskID}}/history"{{if eq .Tab "history"}} aria-current="true"{{end}}>recent readings</a>
+	<a href="/disks/{{pathEscape .Disk.DiskID}}/weekly"{{if eq .Tab "weekly"}} aria-current="true"{{end}}>weekly summary</a>
+	<a href="/disks/{{pathEscape .Disk.DiskID}}/logs"{{if eq .Tab "logs"}} aria-current="true"{{end}}>logs</a>
+	<a href="/disks/{{pathEscape .Disk.DiskID}}/actions"{{if eq .Tab "actions"}} aria-current="true"{{end}}>actions{{if .PendingCount}} ({{.PendingCount}} pending){{end}}</a>
 </div>
 {{end}}
 

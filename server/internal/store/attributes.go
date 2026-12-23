@@ -158,14 +158,7 @@ func (a LatestAttribute) NormPercent() int {
 	if !a.Normalized.Valid {
 		return 0
 	}
-	n := a.Normalized.Int64
-	if n > 100 {
-		n = 100
-	}
-	if n < 0 {
-		n = 0
-	}
-	return int(n)
+	return int(max(0, min(a.Normalized.Int64, 100)))
 }
 
 // ListLatestAttributes returns every attribute from a disk's most recent

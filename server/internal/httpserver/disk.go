@@ -84,7 +84,14 @@ func computeKPIs(disk *store.DiskSummary, attrs []store.LatestAttribute) diskKPI
 	}
 
 	k := diskKPIs{HealthClass: "ok", HealthLabel: "Good", HealthSub: "No critical failures"}
-	if !disk.LatestSmartPassed {
+	switch {
+	case !disk.HasReading:
+		// note: no reading means no verdict, not a failed one.
+		// why: LatestSmartPassed is false by zero value; reporting "Failed" raises a false alarm.
+		k.HealthClass, k.HealthLabel, k.HealthSub = "na", "No data", "No readings yet"
+	case disk.LatestSmartUnknown:
+		k.HealthClass, k.HealthLabel, k.HealthSub = "na", "Unknown", "Drive reported no SMART verdict"
+	case !disk.LatestSmartPassed:
 		k.HealthClass, k.HealthLabel, k.HealthSub = "bad", "Failed", "SMART reports a critical failure"
 	}
 
@@ -109,8 +116,11 @@ func computeKPIs(disk *store.DiskSummary, attrs []store.LatestAttribute) diskKPI
 	// remaining (ATA/SATA SSD, via ssdLifeRemaining's vendor attribute
 	// mapping — NVMe has always had this, ATA SSDs never did until now) /
 	// reallocated sectors (HDD — SSD wear metrics don't apply).
-	switch {
-	case disk.Protocol == "NVMe":
+	//
+	// note: if-chain, not a switch with expression cases.
+	// why: Go's coverage tool does not instrument case expressions, so their
+	// mutants would be reported as not covered.
+	if disk.Protocol == "NVMe" {
 		if pu, ok := byID[store.AttrNvmePercentageUsed]; ok {
 			k.FourthLabel, k.FourthValue, k.FourthSub = "Percentage Used", pu.Value, "SSD wear indicator"
 			k.FourthClass = "ok"
@@ -120,7 +130,9 @@ func computeKPIs(disk *store.DiskSummary, attrs []store.LatestAttribute) diskKPI
 				k.FourthClass = "warn"
 			}
 		}
-	case disk.IsSSD():
+		return k
+	}
+	if disk.IsSSD() {
 		if remaining, ok := ssdLifeRemaining(byID); ok {
 			k.FourthLabel, k.FourthValue, k.FourthSub = "SSD Life Remaining", remaining, "% of rated write endurance left"
 			k.FourthClass = "ok"
@@ -129,13 +141,12 @@ func computeKPIs(disk *store.DiskSummary, attrs []store.LatestAttribute) diskKPI
 			} else if remaining <= 30 {
 				k.FourthClass = "warn"
 			}
-		} else if realloc, ok := byID[store.AttrReallocatedSectors]; ok {
-			setReallocatedCard(realloc, byID, &k)
+			return k
 		}
-	default:
-		if realloc, ok := byID[store.AttrReallocatedSectors]; ok {
-			setReallocatedCard(realloc, byID, &k)
-		}
+	}
+	// HDD, or an SSD without a life attribute.
+	if realloc, ok := byID[store.AttrReallocatedSectors]; ok {
+		setReallocatedCard(realloc, byID, &k)
 	}
 
 	return k

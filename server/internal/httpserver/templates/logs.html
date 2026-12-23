@@ -1,5 +1,5 @@
 {{define "content"}}
-{{template "disk_header" (diskTab .Disk "logs" 0)}}
+{{template "disk_header" (diskTab .Disk "logs" .PendingCount)}}
 
 <div class="action-group danger-zone">
 	<div class="action-split">
@@ -7,7 +7,7 @@
 			<h2 class="group-title">clear logs</h2>
 			<p class="muted">Self-test log and error log live on the drive's own firmware &mdash; clearing only removes our copy. If this physical disk is still in the bay, the next scan re-reads the same drive-side entries and they reappear. Clearing is permanent only after replacing the physical disk in this bay.</p>
 		</div>
-		<a href="/disks/{{.Disk.DiskID}}/logs/clear/confirm" class="btn fail">clear logs&hellip;</a>
+		<a href="/disks/{{pathEscape .Disk.DiskID}}/logs/clear/confirm" class="btn fail">clear logs&hellip;</a>
 	</div>
 </div>
 
@@ -27,7 +27,7 @@
 	<td role="cell" data-label="failing LBA">{{if .FailingLBA.Valid}}{{.FailingLBA.Int64}}{{else}}<span class="na">—</span>{{end}}</td>
 </tr>
 {{else}}
-<tr role="row"><td role="cell" colspan="4" class="muted">no self-tests recorded</td></tr>
+<tr role="row"><td role="cell" colspan="4" class="muted">{{if gt $.SelfTestsPage.Page 1}}no self-tests on this page{{else}}no self-tests recorded{{end}}</td></tr>
 {{end}}
 </table>
 </div>
@@ -45,7 +45,7 @@
 	<td role="cell" class="full" data-label="description">{{if .Description.Valid}}{{.Description.String}}{{else}}<span class="na">—</span>{{end}}</td>
 </tr>
 {{else}}
-<tr role="row"><td role="cell" colspan="3" class="muted">no errors recorded</td></tr>
+<tr role="row"><td role="cell" colspan="3" class="muted">{{if gt $.ErrorLogPage.Page 1}}no errors on this page{{else}}no errors recorded{{end}}</td></tr>
 {{end}}
 </table>
 </div>
@@ -63,7 +63,7 @@
 	<td role="cell" class="full" data-label="message">{{.Message}}</td>
 </tr>
 {{else}}
-<tr role="row"><td role="cell" colspan="3" class="muted">no threshold crossings recorded</td></tr>
+<tr role="row"><td role="cell" colspan="3" class="muted">{{if gt $.EventsPage.Page 1}}no threshold crossings on this page{{else}}no threshold crossings recorded{{end}}</td></tr>
 {{end}}
 </table>
 </div>

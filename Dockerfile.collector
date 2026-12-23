@@ -25,14 +25,12 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 	CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 	go build -trimpath -ldflags="-s -w" -o /out/raymontool-collector ./cmd/collector
 
-FROM docker.io/library/debian:bookworm-slim
-# NOTE: explicit libpcre2-8-0 upgrade — WHY: smartmontools pulls libpcre2,
-# and stale bookworm-slim snapshots ship 10.42-1 with CVE-2026-86145/89156-89161;
-# fixed in 10.42-1+deb12u1. apt-get update alone would fetch it on a fresh
-# build, but the explicit upgrade guarantees it even if base layer is old.
+# note: trixie, not bookworm, for the runtime.
+# why: NVMe self-tests need smartmontools 7.4; bookworm's 7.3 accepts `-t short`
+# on NVMe and silently runs nothing.
+FROM docker.io/library/debian:trixie-slim
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends smartmontools \
-	&& apt-get upgrade -y libpcre2-8-0 \
 	&& rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /out/raymontool-collector /raymontool-collector

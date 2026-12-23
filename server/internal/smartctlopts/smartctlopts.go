@@ -10,6 +10,39 @@
 // string slices and a map.
 package smartctlopts
 
+import "strings"
+
+// NVMeControllerDevice is the -d value that addresses a whole NVMe controller (NSID 0xffffffff)
+// instead of the one namespace a device path names.
+//
+// why: some controllers (KIOXIA Exceria) reject self-test commands and the self-test log on a
+// namespace path with "Invalid Field in Command"; the controller-wide NSID works.
+const NVMeControllerDevice = "nvme,0xffffffff"
+
+// SelfTestDevice returns the -d value for starting, aborting and reading self-tests of a disk.
+//
+// note: only a /dev/disk/by-id "nvme-" disk left on "auto" is redirected.
+// why: a by-id NVMe path is a namespace; a device type the user chose, or one smartctl --scan
+// reported (which already names the controller), is left alone.
+func SelfTestDevice(diskID, device string) string {
+	if device == "auto" && strings.HasPrefix(diskID, "nvme-") {
+		return NVMeControllerDevice
+	}
+	return device
+}
+
+// ActionDevice returns the -d value one UI action uses on a disk.
+//
+// note: the "test_" prefix covers test_abort.
+// why: only the self-test commands are rejected on a namespace; the other actions keep the
+// configured device.
+func ActionDevice(action, diskID, device string) string {
+	if strings.HasPrefix(action, "test_") {
+		return SelfTestDevice(diskID, device)
+	}
+	return device
+}
+
 // ValidDevices and ValidNocheck are smartctl's -d/-n values.
 var (
 	ValidDevices = []string{"auto", "ata", "scsi", "sat", "sat,12", "sat,16", "usbcypress", "usbjmicron", "usbsunplus", "usbinitio", "usbprolific", "marvell"}

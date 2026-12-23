@@ -15,6 +15,12 @@ var (
 	hostRoot       = "/hostroot"
 )
 
+// diskSpace measures one mounted filesystem.
+//
+// note: a var wrapping sysinfo.DiskSpace.
+// why: two mounts with exactly equal totals but different free space cannot be produced on a real filesystem, and that tie decides which mount represents a disk.
+var diskSpace = sysinfo.DiskSpace
+
 // nvmePrefix collapses ANY nvme-related device name down to just its
 // controller number ("nvme0n1p2", "nvme0n1", and the controller node
 // "nvme0" itself all become "nvme0") — coarser than a plain partition-strip
@@ -67,7 +73,12 @@ type mountSpace struct {
 func diskSpaceByWholeDisk() map[string]mountSpace {
 	out := map[string]mountSpace{}
 
+	// note: each failure below is logged once until it recovers.
+	// why: this runs on every /diskspace request.
 	f, err := os.Open(hostMountsFile)
+	if logged.Failed("mounts:open", err) {
+		logger.Warn("diskspace: open mounts", "path", hostMountsFile, "err", err)
+	}
 	if err != nil {
 		return out
 	}
@@ -89,7 +100,11 @@ func diskSpaceByWholeDisk() map[string]mountSpace {
 		}
 		disk := wholeDiskName(target)
 
-		total, free, err := sysinfo.DiskSpace(filepath.Join(hostRoot, mountpoint))
+		path := filepath.Join(hostRoot, mountpoint)
+		total, free, err := diskSpace(path)
+		if logged.Failed("mounts:"+path, err) {
+			logger.Warn("diskspace: stat filesystem", "path", path, "err", err)
+		}
 		if err != nil {
 			continue
 		}
@@ -97,6 +112,9 @@ func diskSpaceByWholeDisk() map[string]mountSpace {
 		if existing, ok := out[disk]; !ok || total > existing.TotalBytes {
 			out[disk] = mountSpace{FreeBytes: free, TotalBytes: total}
 		}
+	}
+	if err := sc.Err(); logged.Failed("mounts:read", err) {
+		logger.Warn("diskspace: read mounts", "path", hostMountsFile, "err", err)
 	}
 	return out
 }

@@ -108,6 +108,27 @@ func (db *DB) UpsertDisk(diskID string, meta DiskMeta, seenAt int64) (int64, err
 	return id, nil
 }
 
+// MarkDiskAsleep records that a known disk answered "asleep" at seenAt: it
+// advances last_seen and sets the power mode and smartctl's message. Model,
+// health, temperature and every other stored value stay as they were. known is
+// false when no such disk exists; none is created.
+//
+// note: like UpsertDisk, an older document never overwrites a newer one.
+func (db *DB) MarkDiskAsleep(diskID, powerMode, message, severity string, seenAt int64) (known bool, err error) {
+	if _, err := db.ExecContext(context.Background(), `
+		UPDATE disks SET power_mode = ?, last_smartctl_message = ?, last_smartctl_severity = ?, last_seen = ?
+		WHERE disk_id = ? AND last_seen <= ?
+	`, powerMode, message, severity, seenAt, diskID, seenAt); err != nil {
+		// note: %w keeps the database error inspectable.
+		return false, fmt.Errorf("store: mark disk %s asleep: %w", diskID, err)
+	}
+	var n int
+	if err := db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM disks WHERE disk_id = ?`, diskID).Scan(&n); err != nil {
+		return false, fmt.Errorf("store: find disk %s: %w", diskID, err)
+	}
+	return n > 0, nil
+}
+
 // GetSmartAlertSent reports whether a SMART-failure alert has already been
 // sent for this disk's current failed streak (see schema.sql's
 // smart_alert_sent doc comment) — checked before sending another one, so a

@@ -32,15 +32,21 @@ func (s *Server) loadDiskLogsViewData(disk *store.DiskSummary, r *http.Request) 
 		return nil, fmt.Errorf("list error log: %w", err)
 	}
 
+	pending, err := s.pendingCount(diskID)
+	if err != nil {
+		return nil, err
+	}
+
 	return &diskLogsView{
+		PendingCount:  pending,
 		pageView:      pageView{Title: diskID + " logs"},
 		Disk:          disk,
 		Events:        trimToPage(events),
-		EventsPage:    newPageInfo("/disks/"+diskID+"/logs", "events_page", eventsPage, len(events)),
+		EventsPage:    newPageInfo(diskPath(diskID)+"/logs", "events_page", eventsPage, len(events)),
 		SelfTests:     trimToPage(selfTests),
-		SelfTestsPage: newPageInfo("/disks/"+diskID+"/logs", "selftests_page", selfTestsPage, len(selfTests)),
+		SelfTestsPage: newPageInfo(diskPath(diskID)+"/logs", "selftests_page", selfTestsPage, len(selfTests)),
 		ErrorLog:      trimToPage(errorLog),
-		ErrorLogPage:  newPageInfo("/disks/"+diskID+"/logs", "errors_page", errorsPage, len(errorLog)),
+		ErrorLogPage:  newPageInfo(diskPath(diskID)+"/logs", "errors_page", errorsPage, len(errorLog)),
 	}, nil
 }
 
@@ -73,11 +79,18 @@ func (s *Server) handleDiskHistory(w http.ResponseWriter, r *http.Request) {
 		lib.Fail(w, r, err, http.StatusInternalServerError)
 		return
 	}
+	pending, err := s.pendingCount(diskID)
+	if err != nil {
+		s.db.Logger().Error("httpserver: history pending count", "disk", diskID, "err", err)
+		lib.Fail(w, r, err, http.StatusInternalServerError)
+		return
+	}
 	s.render(w, r, "history", &historyView{
-		pageView: pageView{Title: diskID + " history"},
-		Disk:     disk,
-		Readings: trimToSize(readings, size),
-		Page:     newSizedPageInfo("/disks/"+diskID+"/history", "page", page, size, len(readings)),
+		PendingCount: pending,
+		pageView:     pageView{Title: diskID + " history"},
+		Disk:         disk,
+		Readings:     trimToSize(readings, size),
+		Page:         newSizedPageInfo(diskPath(diskID)+"/history", "page", page, size, len(readings)),
 	})
 }
 
@@ -93,7 +106,7 @@ func (s *Server) handleClearDiskReadings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.db.Logger().Info("httpserver: cleared disk readings", "disk", diskID)
-	http.Redirect(w, r, "/disks/"+diskID+"/history", http.StatusSeeOther)
+	http.Redirect(w, r, diskPath(diskID)+"/history", http.StatusSeeOther)
 }
 
 func (s *Server) handleClearDiskLogs(w http.ResponseWriter, r *http.Request) {
@@ -108,7 +121,7 @@ func (s *Server) handleClearDiskLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.db.Logger().Info("httpserver: cleared disk logs", "disk", diskID)
-	http.Redirect(w, r, "/disks/"+diskID+"/logs", http.StatusSeeOther)
+	http.Redirect(w, r, diskPath(diskID)+"/logs", http.StatusSeeOther)
 }
 
 func (s *Server) handleWeekly(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +136,13 @@ func (s *Server) handleWeekly(w http.ResponseWriter, r *http.Request) {
 		lib.Fail(w, r, err, http.StatusInternalServerError)
 		return
 	}
-	s.render(w, r, "weekly", &weeklyView{pageView: pageView{Title: diskID + " weekly"}, Disk: disk, Weeks: weeks})
+	pending, err := s.pendingCount(diskID)
+	if err != nil {
+		s.db.Logger().Error("httpserver: weekly pending count", "disk", diskID, "err", err)
+		lib.Fail(w, r, err, http.StatusInternalServerError)
+		return
+	}
+	s.render(w, r, "weekly", &weeklyView{PendingCount: pending, pageView: pageView{Title: diskID + " weekly"}, Disk: disk, Weeks: weeks})
 }
 
 // handleLogsClearConfirm is the same no-JS confirmation pattern as
@@ -138,9 +157,9 @@ func (s *Server) handleLogsClearConfirm(w http.ResponseWriter, r *http.Request) 
 	s.render(w, r, "confirm", &confirmView{
 		pageView:     pageView{Title: "confirm — clear logs for " + disk.DiskID},
 		Message:      fmt.Sprintf("Clear all self-test, error, and temperature log history for %s? This cannot be undone.", disk.DiskID),
-		FormAction:   "/disks/" + diskID + "/logs/clear",
+		FormAction:   diskPath(diskID) + "/logs/clear",
 		ConfirmLabel: "yes, clear all logs",
-		CancelURL:    "/disks/" + diskID + "/logs",
+		CancelURL:    diskPath(diskID) + "/logs",
 	})
 }
 
@@ -155,9 +174,9 @@ func (s *Server) handleHistoryClearConfirm(w http.ResponseWriter, r *http.Reques
 	}
 	s.render(w, r, "confirm", &confirmView{
 		pageView:     pageView{Title: "confirm — clear readings for " + disk.DiskID},
-		Message:      fmt.Sprintf("Clear all reading history for %s? This cannot be undone.", disk.DiskID),
-		FormAction:   "/disks/" + diskID + "/history/clear",
+		Message:      fmt.Sprintf("Clear all reading history and weekly summaries for %s? This cannot be undone.", disk.DiskID),
+		FormAction:   diskPath(diskID) + "/history/clear",
 		ConfirmLabel: "yes, clear all readings",
-		CancelURL:    "/disks/" + diskID + "/history",
+		CancelURL:    diskPath(diskID) + "/history",
 	})
 }

@@ -3,6 +3,7 @@ package httpserver
 import (
 	"cmp"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -22,6 +23,7 @@ type pageView struct {
 	Title string
 
 	NoRefresh      bool
+	NoStats        bool
 	RefreshDefault int
 
 	Bare            bool
@@ -37,6 +39,7 @@ type pageView struct {
 
 	Theme         string
 	ThemeScheme   string
+	ThemeColors   []themeColor
 	ThemeChoices  []themeChoice
 	ThemeSelected string
 	System        systemStats
@@ -72,14 +75,31 @@ func (p *pageView) fill(page string, r *http.Request) {
 	p.RefreshChoices = refreshChoices
 	p.RefreshSelected = cmp.Or(choice, strconv.Itoa(defaultRefreshSeconds))
 	p.RefreshFast = p.RefreshDefault > 0 && choice == ""
-	p.CurrentURL = r.URL.RequestURI()
+	current := withoutFlash(r.URL)
+	p.CurrentURL = current
 	// note: "#main" is appended to a same-site path only.
 	// why: a reload to the bare URL lands at the top (focus and scroll
 	// lost); the fragment lands on <main>, past nav and the refresh bar.
-	p.RefreshURL = safeLocalPath(r.URL.RequestURI()) + "#main"
+	p.RefreshURL = safeLocalPath(current) + "#main"
 	p.UpdatedAt = time.Now().UTC().Format("15:04:05 UTC")
 	p.Nav = navSection(r.URL.Path)
 	p.addTheme(r)
+}
+
+// withoutFlash is u's request URI without the one-shot "refresh now" result.
+//
+// note: used for the reload target and the footer/theme "next" field.
+// why: otherwise the banner returns on every auto-reload and preference change.
+func withoutFlash(u *url.URL) string {
+	q := u.Query()
+	if !q.Has("refreshed") && !q.Has("refresh_failed") {
+		return u.RequestURI()
+	}
+	q.Del("refreshed")
+	q.Del("refresh_failed")
+	clean := *u
+	clean.RawQuery = q.Encode()
+	return clean.RequestURI()
 }
 
 // indexView is the disk-list page.
@@ -91,6 +111,25 @@ type indexView struct {
 	HasAnyDiskSpace bool
 	Refreshed       bool
 	RefreshFailed   string
+	// Remote is set when the list shows one remote system's disks.
+	Remote     *systemRow
+	CanRefresh bool // the remote system can be asked for a reading now
+}
+
+// systemsView is the all-systems page.
+type systemsView struct {
+	pageView
+	Rows  []systemRow
+	Query string
+	Add   *addSystemDialog // non-nil while the dialog is open
+}
+
+// addSystemDialog is what the "add system" dialog offers to copy.
+type addSystemDialog struct {
+	Token     string
+	ServerURL string
+	Port      string
+	Pin       string
 }
 
 // statusView is raymontool's own health page.
@@ -119,6 +158,7 @@ type diskView struct {
 // diskActionsView is a disk's actions page.
 type diskActionsView struct {
 	pageView
+	PendingCount       int
 	Disk               *store.DiskSummary
 	ActionHistory      []store.ActionHistoryRow
 	ActionHistoryPage  pageInfo
@@ -129,6 +169,7 @@ type diskActionsView struct {
 // diskLogsView is a disk's logs page.
 type diskLogsView struct {
 	pageView
+	PendingCount  int
 	Disk          *store.DiskSummary
 	Events        []store.TempEvent
 	EventsPage    pageInfo
@@ -141,16 +182,18 @@ type diskLogsView struct {
 // historyView is a disk's reading-history page.
 type historyView struct {
 	pageView
-	Disk     *store.DiskSummary
-	Readings []store.ReadingRow
-	Page     pageInfo
+	PendingCount int
+	Disk         *store.DiskSummary
+	Readings     []store.ReadingRow
+	Page         pageInfo
 }
 
 // weeklyView is a disk's weekly-summary page.
 type weeklyView struct {
 	pageView
-	Disk  *store.DiskSummary
-	Weeks []store.WeeklyGroup
+	PendingCount int
+	Disk         *store.DiskSummary
+	Weeks        []store.WeeklyGroup
 }
 
 // confirmView is the shared no-JS confirmation page.
@@ -185,6 +228,7 @@ type settingsView struct {
 	ReadingsRetentionDays int64
 	AlertWebhookURL       string
 	Saved                 bool
+	SaveError             string
 	WebhookTested         bool
 	WebhookError          string
 	PwError               string

@@ -91,6 +91,20 @@ jobs:
           go vet ./...
           go build ./...
 
+      # note: agent/ is a Go module of its own; -o /dev/null keeps its single
+      # main package from being written into the tree.
+      - name: Check formatting, vet, and build the agent
+        working-directory: agent
+        run: |
+          unformatted=$(gofmt -l .)
+          if [[ -n "$unformatted" ]]; then
+            echo "Unformatted Go files:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+          go vet ./...
+          go build -o /dev/null ./...
+
   verify-release:
     name: "Verify Release Qualification"
     runs-on: ubuntu-latest
@@ -123,9 +137,11 @@ jobs:
         run: |
           server_tags="ghcr.io/dannkenn/raymontool:${VERSION}"
           collector_tags="ghcr.io/dannkenn/raymontool-collector:${VERSION}"
+          agent_tags="ghcr.io/dannkenn/raymontool-agent:${VERSION}"
           if [[ "$IS_PRERELEASE" != "true" ]]; then
             server_tags="${server_tags}"$'\n'"ghcr.io/dannkenn/raymontool:latest"
             collector_tags="${collector_tags}"$'\n'"ghcr.io/dannkenn/raymontool-collector:latest"
+            agent_tags="${agent_tags}"$'\n'"ghcr.io/dannkenn/raymontool-agent:latest"
           fi
           {
             echo "server<<EOF"
@@ -133,6 +149,9 @@ jobs:
             echo "EOF"
             echo "collector<<EOF"
             echo "$collector_tags"
+            echo "EOF"
+            echo "agent<<EOF"
+            echo "$agent_tags"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -173,6 +192,19 @@ jobs:
           cache-from: type=gha,scope=raymontool-collector
           cache-to: type=gha,scope=raymontool-collector,mode=max
 
+      # note: the agent runs on other machines, 32-bit Raspberry Pis included,
+      # hence arm/v7 too.
+      - name: Build and push agent image
+        uses: docker/build-push-action@v6
+        with:
+          context: agent
+          file: agent/Dockerfile
+          push: true
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          tags: ${{ steps.tags.outputs.agent }}
+          cache-from: type=gha,scope=raymontool-agent
+          cache-to: type=gha,scope=raymontool-agent,mode=max
+
   create-release:
     name: "Create Release Notes"
     runs-on: ubuntu-latest
@@ -183,6 +215,21 @@ jobs:
         with:
           fetch-depth: 0
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+          cache: false
+
+      # note: everything needed to install the agent without building it; one
+      # SHA256SUMS covers all of it and install-agent.sh checks it.
+      - name: Build agent release files
+        run: |
+          sh agent/build.sh
+          install -m 0755 agent/install-agent.sh agent/uninstall-agent.sh agent/dist/
+          install -m 0644 agent/raymontool-agent.service agent/dist/
+          cd agent/dist
+          sha256sum raymontool-agent-linux-* raymontool-agent.service install-agent.sh uninstall-agent.sh >SHA256SUMS
+
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -192,7 +239,7 @@ jobs:
         run: |
           if gh release view "$VERSION" >/dev/null 2>&1; then
             gh release edit "$VERSION" --title "$VERSION" --notes-file <(
-              printf '## Images\n\n- `ghcr.io/dannkenn/raymontool:%s`\n- `ghcr.io/dannkenn/raymontool-collector:%s`\n' "$VERSION" "$VERSION"
+              printf '## Images\n\n- `ghcr.io/dannkenn/raymontool:%s`\n- `ghcr.io/dannkenn/raymontool-collector:%s`\n- `ghcr.io/dannkenn/raymontool-agent:%s`\n' "$VERSION" "$VERSION" "$VERSION"
             )
           else
             pre_flag=""
@@ -205,6 +252,7 @@ jobs:
               --generate-notes \
               $pre_flag
           fi
+          gh release upload "$VERSION" agent/dist/* --clobber
 
   summary-cleanup:
     name: "Release Summary and Cleanup"
@@ -228,6 +276,7 @@ jobs:
             echo "- Prerelease: \`${IS_PRERELEASE:-false}\`"
             echo "- Server image: \`ghcr.io/dannkenn/raymontool:${VERSION:-unknown}\`"
             echo "- Collector image: \`ghcr.io/dannkenn/raymontool-collector:${VERSION:-unknown}\`"
+            echo "- Agent image: \`ghcr.io/dannkenn/raymontool-agent:${VERSION:-unknown}\`"
             echo ""
             echo "| Gate | Result |"
             echo "| --- | --- |"

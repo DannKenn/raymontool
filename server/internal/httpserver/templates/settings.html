@@ -1,6 +1,7 @@
 {{define "content"}}
 <h1>settings</h1>
 {{if .Saved}}<p class="pass" role="status">saved</p>{{end}}
+{{if .SaveError}}<p class="fail" role="alert">not saved: {{.SaveError}}</p>{{end}}
 <form method="post" action="/settings">
 
 <h2>collector</h2>
@@ -39,13 +40,13 @@
 <tr role="row"><th role="columnheader" scope="col"><span class="sr-only">drive type</span></th><th role="columnheader" scope="col"><span class="status-dot dot-warn" aria-hidden="true"></span> yellow at</th><th role="columnheader" scope="col"><span class="status-dot dot-bad" aria-hidden="true"></span> red at</th></tr>
 <tr role="row">
 	<th role="rowheader" scope="row">HDD / SATA / SAS</th>
-	<td role="cell" data-label="yellow at"><span class="input-with-unit"><input type="number" name="temp_hdd_yellow" value="{{.Thresholds.HDDYellow}}" min="1" aria-label="yellow at, HDD / SATA / SAS, degrees Celsius" required><span class="muted">&deg;C</span></span></td>
-	<td role="cell" data-label="red at"><span class="input-with-unit"><input type="number" name="temp_hdd_red" value="{{.Thresholds.HDDRed}}" min="1" aria-label="red at, HDD / SATA / SAS, degrees Celsius" required><span class="muted">&deg;C</span></span></td>
+	<td role="cell" data-label="yellow at"><span class="input-with-unit"><input type="number" name="temp_hdd_yellow" value="{{.Thresholds.HDDYellow}}" min="1" max="150" aria-label="yellow at, HDD / SATA / SAS, degrees Celsius" required><span class="muted">&deg;C</span></span></td>
+	<td role="cell" data-label="red at"><span class="input-with-unit"><input type="number" name="temp_hdd_red" value="{{.Thresholds.HDDRed}}" min="1" max="150" aria-label="red at, HDD / SATA / SAS, degrees Celsius" required><span class="muted">&deg;C</span></span></td>
 </tr>
 <tr role="row">
 	<th role="rowheader" scope="row">NVMe</th>
-	<td role="cell" data-label="yellow at"><span class="input-with-unit"><input type="number" name="temp_nvme_yellow" value="{{.Thresholds.NvmeYellow}}" min="1" aria-label="yellow at, NVMe, degrees Celsius" required><span class="muted">&deg;C</span></span></td>
-	<td role="cell" data-label="red at"><span class="input-with-unit"><input type="number" name="temp_nvme_red" value="{{.Thresholds.NvmeRed}}" min="1" aria-label="red at, NVMe, degrees Celsius" required><span class="muted">&deg;C</span></span></td>
+	<td role="cell" data-label="yellow at"><span class="input-with-unit"><input type="number" name="temp_nvme_yellow" value="{{.Thresholds.NvmeYellow}}" min="1" max="150" aria-label="yellow at, NVMe, degrees Celsius" required><span class="muted">&deg;C</span></span></td>
+	<td role="cell" data-label="red at"><span class="input-with-unit"><input type="number" name="temp_nvme_red" value="{{.Thresholds.NvmeRed}}" min="1" max="150" aria-label="red at, NVMe, degrees Celsius" required><span class="muted">&deg;C</span></span></td>
 </tr>
 </table>
 </div>
@@ -81,19 +82,19 @@
 </tr>
 <tr role="row">
 	<th role="rowheader" scope="row"><label for="json_retention_days">raw JSON snapshots</label></th>
-	<td role="cell"><span class="input-with-unit"><input type="number" id="json_retention_days" name="json_retention_days" value="{{.JSONRetentionDays}}" min="1" required><span class="muted">days</span></span></td>
+	<td role="cell"><span class="input-with-unit"><input type="number" id="json_retention_days" name="json_retention_days" value="{{.JSONRetentionDays}}" min="1" max="3650" required><span class="muted">days</span></span></td>
 </tr>
 <tr role="row">
 	<th role="rowheader" scope="row"><label for="backup_retention_daily">daily backups kept</label></th>
-	<td role="cell"><span class="input-with-unit"><input type="number" id="backup_retention_daily" name="backup_retention_daily" value="{{.BackupRetention.Daily}}" min="1" required><span class="muted">backups</span></span></td>
+	<td role="cell"><span class="input-with-unit"><input type="number" id="backup_retention_daily" name="backup_retention_daily" value="{{.BackupRetention.Daily}}" min="1" max="3650" required><span class="muted">backups</span></span></td>
 </tr>
 <tr role="row">
 	<th role="rowheader" scope="row"><label for="backup_retention_weekly">weekly backups kept</label></th>
-	<td role="cell"><span class="input-with-unit"><input type="number" id="backup_retention_weekly" name="backup_retention_weekly" value="{{.BackupRetention.Weekly}}" min="1" required><span class="muted">backups</span></span></td>
+	<td role="cell"><span class="input-with-unit"><input type="number" id="backup_retention_weekly" name="backup_retention_weekly" value="{{.BackupRetention.Weekly}}" min="1" max="3650" required><span class="muted">backups</span></span></td>
 </tr>
 <tr role="row">
 	<th role="rowheader" scope="row"><label for="backup_retention_monthly">monthly backups kept</label></th>
-	<td role="cell"><span class="input-with-unit"><input type="number" id="backup_retention_monthly" name="backup_retention_monthly" value="{{.BackupRetention.Monthly}}" min="1" required><span class="muted">backups</span></span></td>
+	<td role="cell"><span class="input-with-unit"><input type="number" id="backup_retention_monthly" name="backup_retention_monthly" value="{{.BackupRetention.Monthly}}" min="1" max="3650" required><span class="muted">backups</span></span></td>
 </tr>
 </table>
 

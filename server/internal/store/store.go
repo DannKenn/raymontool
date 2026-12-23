@@ -6,11 +6,16 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
+
+	"raymontool/internal/lib"
+	"raymontool/internal/smart"
 
 	_ "modernc.org/sqlite"
 )
@@ -31,6 +36,13 @@ var fallbackLogger = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOption
 type DB struct {
 	*sql.DB
 	logger *slog.Logger
+	// note: systemsMu protects the set of systems for as long as one report is
+	// being stored (read side) or a system is being removed (write side).
+	// why: a report authenticated before the removal would otherwise re-create
+	// its disks under a prefix that no system owns.
+	systemsMu sync.RWMutex
+	// logged keeps a lasting database failure seen by page views to one line.
+	logged lib.LogGate
 }
 
 // SetLogger replaces db's logger with the process's real injected
@@ -119,6 +131,8 @@ var columnMigrations = []columnMigration{
 	{"disks", "live_selftest_status", `TEXT DEFAULT ''`},
 	{"disks", "live_selftest_remaining_percent", `INTEGER`},
 	{"disks", "readings_cleared_before", `INTEGER NOT NULL DEFAULT 0`},
+	{"disks", "temp_level", `TEXT NOT NULL DEFAULT ''`},
+	{"disks", "temp_level_at", `INTEGER NOT NULL DEFAULT 0`},
 }
 
 // addColumnIfMissing runs `ALTER TABLE table ADD COLUMN column columnDDL`
@@ -225,6 +239,23 @@ func (b *sql64Bool) Scan(src interface{}) error {
 	return nil
 }
 
+// healthUnknown is the smart_passed value of a reading without a verdict; 0 is
+// failed and 1 passed.
+//
+// note: 2, not NULL or a negative number.
+// why: the column is NOT NULL (existing rows stay valid without a table
+// rebuild), and weekly aggregation takes MIN, so unknown must never outrank a
+// real verdict.
+const healthUnknown = 2
+
+// healthValue is the smart_passed column value of a verdict.
+func healthValue(s smart.Status) int {
+	if s.Unknown {
+		return healthUnknown
+	}
+	return boolToInt(s.Passed)
+}
+
 func boolToInt(b bool) int {
 	if b {
 		return 1
@@ -235,7 +266,14 @@ func boolToInt(b bool) int {
 // DBSizeBytes returns the current SQLite database size in bytes (best-effort; 0 on error).
 func (db *DB) DBSizeBytes(ctx context.Context) uint64 {
 	var size uint64
-	if err := db.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&size); err != nil {
+	err := db.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&size)
+	// note: a cancelled request says nothing about the database; logged once
+	// until a query works again.
+	// why: every page view asks.
+	if !errors.Is(err, context.Canceled) && db.logged.Failed("size", err) {
+		db.Logger().Warn("store: database size", "err", err)
+	}
+	if err != nil {
 		return 0
 	}
 	return size

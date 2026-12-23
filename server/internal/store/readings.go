@@ -16,6 +16,19 @@ import (
 // reports whether a new row was stored (false for that dedupe no-op), so
 // callers can act on genuinely new readings only.
 func (db *DB) InsertReading(diskRowID int64, collectedAt int64, report *smart.Report, rawPath string) (bool, error) {
+	// note: read before the transaction starts.
+	// why: the pool is small; concurrent ingests each holding a transaction's
+	// connection while waiting for a second one would deadlock into
+	// SQLITE_BUSY.
+	tempC, hasTemp := readingTempCelsius(report)
+	var thresholds TempThresholds
+	if hasTemp {
+		var err error
+		if thresholds, err = db.GetTempThresholds(); err != nil {
+			return false, fmt.Errorf("store: get temp thresholds: %w", err)
+		}
+	}
+
 	tx, err := db.BeginTx(context.Background(), nil)
 	if err != nil {
 		return false, fmt.Errorf("store: begin tx: %w", err)
@@ -32,7 +45,7 @@ func (db *DB) InsertReading(diskRowID int64, collectedAt int64, report *smart.Re
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT (disk_id, collected_at) DO NOTHING
 		RETURNING id
-	`, diskRowID, collectedAt, boolToInt(report.SmartStatus.Passed), rawPath).Scan(&readingID)
+	`, diskRowID, collectedAt, healthValue(report.SmartStatus), rawPath).Scan(&readingID)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Already ingested this snapshot: nothing was written, so report false.
 		return false, tx.Commit()
@@ -78,15 +91,11 @@ func (db *DB) InsertReading(diskRowID int64, collectedAt int64, report *smart.Re
 	if err := insertSCTTempReading(tx, diskRowID, readingID, report); err != nil {
 		return false, fmt.Errorf("store: insert sct temp reading: %w", err)
 	}
-	if err := updateLiveSelfTestStatusTx(tx, diskRowID, report); err != nil {
+	if err := updateLiveSelfTestStatusTx(tx, diskRowID, collectedAt, report); err != nil {
 		return false, fmt.Errorf("store: update live self-test status: %w", err)
 	}
 
-	if tempC, ok := readingTempCelsius(report); ok {
-		thresholds, err := db.GetTempThresholds()
-		if err != nil {
-			return false, fmt.Errorf("store: get temp thresholds: %w", err)
-		}
+	if hasTemp {
 		if err := recordTempEvent(tx, diskRowID, collectedAt, report.Device.Protocol, tempC, thresholds); err != nil {
 			return false, fmt.Errorf("store: record temp event: %w", err)
 		}
@@ -119,7 +128,9 @@ func readingTempCelsius(report *smart.Report) (int64, bool) {
 type ReadingRow struct {
 	CollectedAt int64
 	SmartPassed bool
-	Attrs       map[int]int64 // attr_id -> raw_value
+	// SmartUnknown: the reading carried no verdict; SmartPassed is then false.
+	SmartUnknown bool
+	Attrs        map[int]int64 // attr_id -> raw_value
 }
 
 // ListReadings returns a page of a disk's readings, most recent first
@@ -149,11 +160,12 @@ func (db *DB) ListReadings(diskRowID int64, limit, offset int) ([]ReadingRow, er
 	var idRows []idRow
 	for rows.Next() {
 		var r idRow
-		var passed sql64Bool
+		var passed int64
 		if err := rows.Scan(&r.id, &r.CollectedAt, &passed); err != nil {
 			return nil, err
 		}
-		r.SmartPassed = bool(passed)
+		r.SmartUnknown = passed == healthUnknown
+		r.SmartPassed = passed != 0 && !r.SmartUnknown
 		r.Attrs = map[int]int64{}
 		idRows = append(idRows, r)
 	}

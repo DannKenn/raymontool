@@ -1,0 +1,38 @@
+[Unit]
+Description=raymontool agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=raymontool-agent
+SupplementaryGroups=disk
+EnvironmentFile=/etc/raymontool-agent/agent.env
+LoadCredential=token:/etc/raymontool-agent/token
+ExecStart=/usr/local/bin/raymontool-agent
+Restart=always
+RestartSec=5
+# note: /var/lib/raymontool-agent, given to the agent in STATE_DIRECTORY.
+# why: snapshots still waiting for the server survive restarts and reboots.
+StateDirectory=raymontool-agent
+StateDirectoryMode=0700
+
+# smartctl needs raw SATA/SCSI commands (RAWIO) and NVMe admin commands (ADMIN).
+AmbientCapabilities=CAP_SYS_RAWIO CAP_SYS_ADMIN
+CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+# note: read-only, not "yes" or "tmpfs".
+# why: free space is measured on the mounted filesystems, /home included.
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

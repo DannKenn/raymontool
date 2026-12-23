@@ -6,7 +6,44 @@ package smart
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
+
+// note: limits on what is stored from one document.
+// why: a remote agent's JSON is not trusted to be smartctl's; real tables have
+// at most a few dozen rows and texts a few dozen bytes.
+const (
+	maxTableRows = 256
+	maxMessages  = 32
+	maxTextBytes = 256
+)
+
+// Status is smartctl's overall health verdict: passed, failed or unknown.
+//
+// note: Unknown wins over Passed; Passed is false whenever Unknown is true.
+// why: smartctl omits smart_status for drives (or runs) that give no verdict,
+// and reading that absence as "failed" sent false alerts.
+type Status struct {
+	Passed  bool
+	Unknown bool
+}
+
+// UnmarshalJSON decodes smart_status; a missing or null "passed" is unknown.
+//
+// note: an absent smart_status key never reaches this method; Parse presets
+// Unknown for that case.
+func (s *Status) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Passed *bool `json:"passed"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		// note: %w keeps the decode error inspectable by Parse's caller.
+		return fmt.Errorf("smart_status: %w", err)
+	}
+	s.Unknown = wire.Passed == nil
+	s.Passed = wire.Passed != nil && *wire.Passed
+	return nil
+}
 
 // Report is the subset of `smartctl -x -j` output raymontool cares about.
 type Report struct {
@@ -14,7 +51,12 @@ type Report struct {
 		Name     string `json:"name"`
 		Protocol string `json:"protocol"` // "ATA", "SCSI", or "NVMe" — used to pick temperature thresholds
 	} `json:"device"`
+	// ModelName is filled by Parse from the SCSI fields below for a SCSI/SAS
+	// disk, which has no model_name.
 	ModelName       string `json:"model_name"`
+	ScsiModelName   string `json:"scsi_model_name"`
+	ScsiVendor      string `json:"scsi_vendor"`
+	ScsiProduct     string `json:"scsi_product"`
 	SerialNumber    string `json:"serial_number"`
 	FirmwareVersion string `json:"firmware_version"`
 	RotationRate    int    `json:"rotation_rate"` // 0 = SSD/non-rotational, >0 = RPM (HDD)
@@ -39,9 +81,7 @@ type Report struct {
 	LocalTime struct {
 		TimeT int64 `json:"time_t"`
 	} `json:"local_time"`
-	SmartStatus struct {
-		Passed bool `json:"passed"`
-	} `json:"smart_status"`
+	SmartStatus        Status `json:"smart_status"`
 	AtaSmartAttributes struct {
 		Table []Attribute `json:"table"`
 	} `json:"ata_smart_attributes"`
@@ -58,9 +98,7 @@ type Report struct {
 		Standard *SelfTestLog `json:"standard"`
 		Extended *SelfTestLog `json:"extended"`
 	} `json:"ata_smart_self_test_log"`
-	NvmeSelfTestLog *struct {
-		Table []NvmeSelfTestEntry `json:"table"`
-	} `json:"nvme_self_test_log"`
+	NvmeSelfTestLog *NvmeSelfTestLog `json:"nvme_self_test_log"`
 
 	// AtaSmartData.SelfTest.Status is the drive's LIVE self-test progress
 	// ("in progress, 90% remaining") — a completely different field from
@@ -152,6 +190,27 @@ type Report struct {
 	} `json:"smartctl"`
 }
 
+// LiveSelfTest returns what the drive says about its self-test right now, from
+// ata_smart_data (ATA) or the NVMe self-test log. ok is false when the report
+// carries neither, so a stored status must be left as it is.
+//
+// note: ATA reports percent remaining, NVMe percent done; both come out as remaining.
+// why: an idle drive still reports ok with 0 remaining, which is what clears a finished test.
+func (r *Report) LiveSelfTest() (status string, remainingPercent int, ok bool) {
+	if data := r.AtaSmartData; data != nil && data.SelfTest != nil {
+		return data.SelfTest.Status.String, data.SelfTest.Status.RemainingPercent, true
+	}
+	if log := r.NvmeSelfTestLog; log != nil && log.CurrentSelfTestOperation != nil {
+		op := log.CurrentSelfTestOperation
+		if op.Value != 0 {
+			// note: clamped; the drive's 7-bit percent field can exceed 100.
+			remainingPercent = max(0, 100-log.CurrentSelfTestCompletionPercent)
+		}
+		return op.String, remainingPercent, true
+	}
+	return "", 0, false
+}
+
 // Attribute is one row of the ata_smart_attributes.table array.
 type Attribute struct {
 	ID     int    `json:"id"`
@@ -194,6 +253,19 @@ type AtaSelfTestEntry struct {
 	// ignores it entirely, so it does nothing for decoding smartctl's JSON;
 	// the pointer is what actually preserves "the key was absent".
 	LBA *int64 `json:"lba"`
+}
+
+// NvmeSelfTestLog is smartctl's nvme_self_test_log object.
+type NvmeSelfTestLog struct {
+	// CurrentSelfTestOperation is the drive's LIVE self-test state; Value 0 means
+	// nothing is running. nil when smartctl did not report it.
+	CurrentSelfTestOperation *struct {
+		Value  int    `json:"value"`
+		String string `json:"string"`
+	} `json:"current_self_test_operation"`
+	// Percent DONE (not remaining), only present while a test runs.
+	CurrentSelfTestCompletionPercent int                 `json:"current_self_test_completion_percent"`
+	Table                            []NvmeSelfTestEntry `json:"table"`
 }
 
 // NvmeSelfTestEntry is one row of an NVMe self-test log.
@@ -265,9 +337,93 @@ type RawVal struct {
 
 // Parse decodes one smartctl -x -j snapshot.
 func Parse(data []byte) (*Report, error) {
-	var r Report
+	// note: unknown until the document says otherwise.
+	// why: decoding leaves an absent key untouched.
+	r := Report{SmartStatus: Status{Unknown: true}}
 	if err := json.Unmarshal(data, &r); err != nil {
 		return nil, fmt.Errorf("smart: parse json: %w", err)
 	}
+	if r.ModelName == "" {
+		r.ModelName = r.ScsiModelName
+	}
+	// note: a vendor alone names no model, so such a document stays unidentified.
+	if r.ModelName == "" && r.ScsiProduct != "" {
+		r.ModelName = strings.TrimSpace(r.ScsiVendor + " " + r.ScsiProduct)
+	}
+	r.limit()
 	return &r, nil
+}
+
+// cut shortens texts to maxTextBytes, without leaving half a rune.
+func cut(texts ...*string) {
+	for _, s := range texts {
+		// note: ToValidUTF8 returns an already valid string without copying.
+		*s = strings.ToValidUTF8((*s)[:min(len(*s), maxTextBytes)], "")
+	}
+}
+
+// limit caps the row counts and text lengths of everything that is stored.
+func (r *Report) limit() {
+	cut(&r.ModelName, &r.SerialNumber, &r.FirmwareVersion, &r.Device.Name, &r.Device.Protocol, &r.FormFactor.Name)
+	if s := r.InterfaceSpeed; s != nil {
+		cut(&s.Current.String, &s.Max.String)
+	}
+	if s := r.AtaSecurity; s != nil {
+		cut(&s.String)
+	}
+	r.AtaSmartAttributes.Table = r.AtaSmartAttributes.Table[:min(len(r.AtaSmartAttributes.Table), maxTableRows)]
+	for i := range r.AtaSmartAttributes.Table {
+		a := &r.AtaSmartAttributes.Table[i]
+		cut(&a.Name, &a.WhenFailed)
+	}
+	r.Smartctl.Messages = r.Smartctl.Messages[:min(len(r.Smartctl.Messages), maxMessages)]
+	for i := range r.Smartctl.Messages {
+		cut(&r.Smartctl.Messages[i].String, &r.Smartctl.Messages[i].Severity)
+	}
+	r.limitSelfTests()
+	r.limitErrorLogs()
+	if nv := r.NvmeSmartHealthInformationLog; nv != nil {
+		nv.TemperatureSensors = nv.TemperatureSensors[:min(len(nv.TemperatureSensors), maxTableRows)]
+	}
+}
+
+func (r *Report) limitSelfTests() {
+	if log := r.AtaSmartSelfTestLog; log != nil {
+		for _, table := range []*SelfTestLog{log.Standard, log.Extended} {
+			if table == nil {
+				continue
+			}
+			table.Table = table.Table[:min(len(table.Table), maxTableRows)]
+			for i := range table.Table {
+				cut(&table.Table[i].Type.String, &table.Table[i].Status.String)
+			}
+		}
+	}
+	if log := r.NvmeSelfTestLog; log != nil {
+		log.Table = log.Table[:min(len(log.Table), maxTableRows)]
+		for i := range log.Table {
+			cut(&log.Table[i].SelfTestCode.String, &log.Table[i].SelfTestResult.String)
+		}
+		if op := log.CurrentSelfTestOperation; op != nil {
+			cut(&op.String)
+		}
+	}
+	if data := r.AtaSmartData; data != nil && data.SelfTest != nil {
+		cut(&data.SelfTest.Status.String)
+	}
+}
+
+func (r *Report) limitErrorLogs() {
+	if log := r.AtaSmartErrorLog; log != nil && log.Summary != nil {
+		log.Summary.Table = log.Summary.Table[:min(len(log.Summary.Table), maxTableRows)]
+		for i := range log.Summary.Table {
+			cut(&log.Summary.Table[i].ErrorDescription.String)
+		}
+	}
+	if log := r.NvmeErrorInformationLog; log != nil {
+		log.Table = log.Table[:min(len(log.Table), maxTableRows)]
+		for i := range log.Table {
+			cut(&log.Table[i].StatusField.String)
+		}
+	}
 }

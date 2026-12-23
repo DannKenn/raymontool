@@ -123,11 +123,13 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	match, ran := verifyBounded(r.FormValue("password"), hash)
 	if !ran {
 		globalLoginLimiter.release(ip)
+		s.logVerifyBusy(r, ip)
 		http.Redirect(w, r, "/login?error=busy", http.StatusSeeOther)
 		return
 	}
 	if !match {
 		globalLoginLimiter.recordFailure(ip)
+		s.logMalformedHash(hash)
 		s.db.Logger().Warn("security: login failed",
 			"event", "security.login_failed",
 			"ip", ip,
@@ -148,6 +150,34 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// logVerifyBusy reports a password check refused for lack of a free slot.
+//
+// note: at most one line a minute.
+// why: the slots are only all taken under a flood, where every rejected
+// request would add a line.
+func (s *Server) logVerifyBusy(r *http.Request, ip string) {
+	if !s.logged.Every("verify-busy", time.Minute) {
+		return
+	}
+	s.db.Logger().Warn("security: password check busy",
+		"event", "security.verify_busy",
+		"ip", ip,
+		"path", lib.SanitizeLogValue(r.URL.Path),
+		"channel", "security",
+	)
+}
+
+// logMalformedHash tells the operator, after a mismatch, that no password can
+// match the stored value. Neither it nor the password is logged.
+func (s *Server) logMalformedHash(hash string) {
+	if !auth.ValidHash(hash) {
+		s.db.Logger().Error("stored password hash is malformed",
+			"event", "security.password_hash_malformed",
+			"channel", "security",
+		)
+	}
 }
 
 // hashPassword and newSessionToken are the credential primitives used by the
@@ -211,6 +241,12 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	// the current password.
 	ip := clientIP(r)
 	if !globalLoginLimiter.allow(ip) {
+		s.db.Logger().Warn("security: password change rate limited",
+			"event", "security.rate_limited",
+			"ip", ip,
+			"path", lib.SanitizeLogValue(r.URL.Path),
+			"channel", "security",
+		)
 		http.Redirect(w, r, "/settings?pwerror=rate_limited", http.StatusSeeOther)
 		return
 	}
@@ -224,11 +260,13 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	match, ran := verifyBounded(current, hash)
 	if !ran {
 		globalLoginLimiter.release(ip)
+		s.logVerifyBusy(r, ip)
 		http.Redirect(w, r, "/settings?pwerror=busy", http.StatusSeeOther)
 		return
 	}
 	if !match {
 		globalLoginLimiter.recordFailure(ip)
+		s.logMalformedHash(hash)
 		s.db.Logger().Warn("security: password change rejected",
 			"event", "security.password_change_failed",
 			"ip", clientIP(r),

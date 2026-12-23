@@ -11,12 +11,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"raymontool/internal/aggregate"
 	"raymontool/internal/backup"
+	"raymontool/internal/fleet"
+	"raymontool/internal/hostmetrics"
 	"raymontool/internal/httpserver"
 	"raymontool/internal/ingest"
 	"raymontool/internal/lib"
@@ -52,6 +57,11 @@ const (
 	aggregateInterval = 7 * 24 * time.Hour
 	scheduleInterval  = time.Minute
 )
+
+// agentAddr is where raymontool-agents report (TLS).
+//
+// note: a var; tests bind an ephemeral loopback port instead.
+var agentAddr = ":" + fleet.AgentPort
 
 // cliStderr is where runCLI prints usage errors.
 //
@@ -110,15 +120,16 @@ func main() {
 // note: accepts explicit args slice and context for testability.
 // why: separates argument routing and startup error codes from os.Exit for unit testing.
 func runCLI(args []string, ctx context.Context) int {
-	switch {
-	case len(args) <= 1:
-		// note: no arguments -> fall through to server startup below.
-		// why: this is the container's normal entrypoint invocation.
-	case len(args) == 2 && args[1] == "-healthcheck":
-		return runHealthcheck()
-	case len(args) == 3 && args[1] == "-backup":
-		return runBackup(args[2])
-	default:
+	// note: if-chain, not a switch with expression cases.
+	// why: Go's coverage tool does not instrument case expressions, so the
+	// argument-shape conditions would be invisible to mutation testing.
+	if len(args) > 1 {
+		if len(args) == 2 && args[1] == "-healthcheck" {
+			return runHealthcheck()
+		}
+		if len(args) == 3 && args[1] == "-backup" {
+			return runBackup(args[2])
+		}
 		// note: any other argument shape (unknown flag, -backup without a
 		// destination, trailing extras) is a usage error, exit code 2.
 		// why: it used to fall through and silently start the server, so a
@@ -127,6 +138,8 @@ func runCLI(args []string, ctx context.Context) int {
 		_, _ = fmt.Fprintf(cliStderr, "usage: %s [-healthcheck | -backup <destination-file>]\n", args[0])
 		return 2
 	}
+	// note: no arguments -> fall through to server startup below.
+	// why: this is the container's normal entrypoint invocation.
 
 	// note: the secret comes from $RMT_COLLECTOR_TOKEN or, by default, the
 	// file the collector generates in dataDir; waits up to tokenWait.
@@ -152,16 +165,43 @@ func runServer(ctx context.Context, databasePath, smartDataDir, listenAddr strin
 		return fmt.Errorf("open store: %w", err)
 	}
 	db.SetLogger(logger)
-	defer func() { _ = db.Close() }()
+	// note: registered first, so it runs last of this function's defers (LIFO),
+	// after everything that uses db has stopped.
+	defer func() {
+		if err := db.Close(); err != nil {
+			logger.Warn("close store", "err", err)
+		}
+	}()
 
 	srv, err := newHTTPServer(db, smartDataDir, version)
 	if err != nil {
 		return fmt.Errorf("httpserver init: %w", err)
 	}
+	// note: the agent certificate lives next to the database.
+	// why: that is the one writable, persistent directory the server has.
+	identity, err := fleet.LoadIdentity(filepath.Dir(databasePath))
+	if err != nil {
+		return fmt.Errorf("agent certificate: %w", err)
+	}
+	if identity.Created != "" {
+		// note: the pin is public; the key is never logged.
+		logger.Warn("new agent certificate created", "reason", identity.Created, "pin", identity.Pin)
+	}
+	srv.SetAgentIdentity(identity)
+	// note: one receiver for the agent listener and for the UI's refresh button.
+	// It owns the goroutine that delivers remote disks' alerts; Close waits for
+	// it. Defers run LIFO: the workers below (both listeners) stop first, then
+	// this, then db.Close.
+	agents := fleet.Handler(db)
+	defer agents.Close()
+	srv.SetAgentReceiver(agents)
+	// note: takes the first CPU and network sample now; disk is the filesystem of the smart data.
+	// why: the first view of the systems page then already has rates.
+	srv.SetHostMetrics(hostmetrics.New(smartDataDir, logger))
 
 	// note: every background goroutine below is owned by this function:
-	// workerCtx is cancelled and workers waited on in the single defer that
-	// follows, which (LIFO) runs before db.Close above.
+	// workerCtx is cancelled and workers waited on in the defer that follows,
+	// which (LIFO) runs before agents.Close and db.Close above.
 	// why: the loops and the HTTP serve goroutine use db; closing the store
 	// while an ingest/backup/self-test pass is still mid-query would fail it
 	// with "database is closed" (and, on an early error return, would leave
@@ -178,25 +218,29 @@ func runServer(ctx context.Context, databasePath, smartDataDir, listenAddr strin
 	workers.Go(func() { backupScheduler(workerCtx, db) })
 	workers.Go(func() { dailySelfTestScheduler(workerCtx, db) })
 
-	httpSrv := &http.Server{
-		Addr:              listenAddr,
-		Handler:           lib.PanicRecovery(httpserver.WithRequestLogging(httpserver.WithSecurityHeaders(httpserver.WithSession(db, srv.Handler())))),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      httpserver.DefaultWriteTimeout,
-		IdleTimeout:       60 * time.Second,
-	}
+	httpSrv := newHTTPListener(listenAddr, lib.PanicRecovery(httpserver.WithRequestLogging(httpserver.WithSecurityHeaders(httpserver.WithSession(db, srv.Handler())))))
 	// note: serveErr carries a listener failure (e.g. port already bound) back
-	// to this function; buffer 1 and a single send, so the serving goroutine
-	// never blocks even if nobody is receiving anymore. The goroutine exits
+	// to this function; buffer 2 and at most one send per listener, so a serving
+	// goroutine never blocks even if nobody is receiving anymore. Each exits
 	// when ListenAndServe returns (on failure, or when Shutdown below closes
 	// the server) and is waited on by the deferred workers.Wait.
 	// why: a failed listen used to be only logged, leaving the process alive
 	// with every background loop running but no HTTP server at all.
-	serveErr := make(chan error, 1)
+	serveErr := make(chan error, 2)
 	workers.Go(func() {
 		logger.Info("raymontool listening", "addr", listenAddr)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr <- err
+		}
+	})
+	agentSrv := newHTTPListener(agentAddr, lib.PanicRecovery(agents))
+	agentSrv.TLSConfig = identity.TLSConfig()
+	// note: a report may carry several megabytes of snapshots over a slow link.
+	agentSrv.ReadTimeout = time.Minute
+	agentSrv.WriteTimeout = time.Minute
+	workers.Go(func() {
+		logger.Info("agent listener", "addr", agentAddr)
+		if err := agentSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- err
 		}
 	})
@@ -204,12 +248,48 @@ func runServer(ctx context.Context, databasePath, smartDataDir, listenAddr strin
 	select {
 	case <-ctx.Done():
 	case err := <-serveErr:
-		return fmt.Errorf("http server: %w", err)
+		// note: the other listener is still serving and is closed here.
+		// why: the deferred workers.Wait would otherwise block forever on it.
+		return errors.Join(fmt.Errorf("http server: %w", err), agentSrv.Close(), httpSrv.Close())
 	}
 	logger.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownCtx, cancel := newShutdownContext()
 	defer cancel()
-	return httpSrv.Shutdown(shutdownCtx)
+	return errors.Join(agentSrv.Shutdown(shutdownCtx), httpSrv.Shutdown(shutdownCtx))
+}
+
+// newHTTPListener builds the http.Server runServer serves with.
+//
+// note: pure constructor; the read/idle timeouts are the slow-client limits.
+// why: extracted so the limits are assertable (they cannot be observed
+// otherwise without waiting out real 5s/10s/60s timers).
+func newHTTPListener(listenAddr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              listenAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      httpserver.DefaultWriteTimeout,
+		IdleTimeout:       60 * time.Second,
+	}
+}
+
+// newShutdownContext bounds the graceful HTTP shutdown to five seconds.
+//
+// note: derived from context.Background, not the already-cancelled run ctx.
+// why: the run ctx is what triggered shutdown; deriving from it would give
+// in-flight requests no grace period at all. Extracted so the bound is testable.
+func newShutdownContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 5*time.Second)
+}
+
+// newHealthcheckClient returns the client runHealthcheck probes with.
+//
+// note: three-second total timeout.
+// why: Docker's HEALTHCHECK must answer quickly rather than hang on a wedged
+// server. Extracted so the bound is testable.
+func newHealthcheckClient() *http.Client {
+	return &http.Client{Timeout: 3 * time.Second}
 }
 
 // ingestLoop rescans the collector's output directory hourly, matching the
@@ -459,6 +539,10 @@ func checkDailySelfTestDue(ctx context.Context, db *store.DB, now time.Time) boo
 // and the collector's own smartctl invocation fail with "Can't start
 // self-test without aborting current test" on its next tick. A skipped
 // disk just gets picked up on tomorrow's run instead.
+//
+// Also skipped: a disk that still has a self-test action waiting, and a remote
+// disk whose system is offline. Both would pile up one action a day and run
+// them back to back once the machine returns.
 func runDailySelfTests(ctx context.Context, db *store.DB) {
 	diskIDs, err := db.ListDailySelfTestDiskIDs()
 	if err != nil {
@@ -466,10 +550,33 @@ func runDailySelfTests(ctx context.Context, db *store.DB) {
 		lib.ReportError(ctx, "daily self-test: list opted-in disks", err)
 		return
 	}
+	// note: on failure online stays empty, so no remote disk is scheduled.
+	online := map[int64]bool{}
+	systems, err := db.ListSystems()
+	if err != nil {
+		logger.Error("daily self-test: list systems", "err", err)
+		lib.ReportError(ctx, "daily self-test: list systems", err)
+	}
+	for _, system := range systems {
+		online[system.ID] = fleet.Online(system.LastSeen, time.Now().Unix())
+	}
 	for _, diskID := range diskIDs {
+		if fleet.IsRemote(diskID) && !online[fleet.SystemID(diskID)] {
+			logger.Info("daily self-test: skipped, system offline", "disk", diskID)
+			continue
+		}
 		disk, err := db.GetDisk(diskID)
 		if err != nil {
 			logger.Error("daily self-test: get disk", "disk", diskID, "err", err)
+			continue
+		}
+		pending, err := db.ListPendingActions(diskID)
+		if err != nil {
+			logger.Error("daily self-test: list pending actions", "disk", diskID, "err", err)
+			continue
+		}
+		if slices.ContainsFunc(pending, func(a store.PendingAction) bool { return strings.HasPrefix(a.Action, "test_") }) {
+			logger.Info("daily self-test: skipped, test action already pending", "disk", diskID)
 			continue
 		}
 		active, err := db.GetActiveSelfTest(disk.ID)
@@ -492,7 +599,7 @@ func runDailySelfTests(ctx context.Context, db *store.DB) {
 // runHealthcheck is invoked by Docker's HEALTHCHECK (exec form, no shell
 // available on scratch). Exit 0 = healthy, matching Docker's convention.
 func runHealthcheck() int {
-	client := http.Client{Timeout: 3 * time.Second}
+	client := newHealthcheckClient()
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://localhost"+addr+"/healthz", nil)
 	if err != nil {
 		logger.Error("healthcheck", "err", err)

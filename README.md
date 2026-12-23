@@ -40,7 +40,7 @@ Both binaries are written in Go (`go 1.27.5`, defined in `server/go.mod`) with
 no CGo (`modernc.org/sqlite` for SQLite and `github.com/tdewolff/minify/v2` for
 HTML/CSS minification). The `raymontool` server image runs on `scratch` as
 non-root `65532:65532`; the `raymontool-collector` image runs on
-`debian:bookworm-slim` with `smartmontools` installed at build time. Docker and
+`debian:trixie-slim` with `smartmontools` 7.4 installed at build time. Docker and
 Docker Compose provide the multi-arch (`linux/amd64`, `linux/arm64`) build and
 deployment recipes.
 
@@ -80,6 +80,17 @@ recovers per-pass panics, and handles `SIGTERM`/`SIGINT`). Unset
 location next to `docker-compose.yml`, and do not run both the host binary and
 the collector container against the same host.
 
+## Multiple machines
+
+One raymontool can watch the disks of your other Raspberry Pis and servers.
+Open **systems**, add a machine, and follow the instructions shown there to
+start [`raymontool-agent`](agent/README.md) on it, either as a Docker container
+(`ghcr.io/dannkenn/raymontool-agent`, `linux/amd64`, `linux/arm64`,
+`linux/arm/v7`) or as a systemd service from the binaries attached to each
+release. The agent opens no port; it sends its reports to raymontool on TCP
+port 2224. For Docker there is a ready-made
+[`docker-compose.agent.yml`](docker-compose.agent.yml).
+
 ## Project structure
 
 | Path | Purpose |
@@ -97,6 +108,7 @@ the collector container against the same host.
 | `server/internal/sharedauth/` | Loopback shared-token generation and validation. |
 | `server/internal/sysinfo/` | Host mount/statfs and process RSS helpers. |
 | `server/internal/auth/`, `server/internal/lib/` | Password hashing, sanitization, and structured logging helpers. |
+| `agent/` | `raymontool-agent` for other machines, with its installer and image recipe. |
 | `Dockerfile`, `Dockerfile.collector` | Multi-stage image recipes for `raymontool` and `raymontool-collector`. |
 | `docker-compose.yml`, `docker-compose.build.yml` | Prebuilt GHCR deployment and local build override. |
 
@@ -234,6 +246,7 @@ Both containers use `network_mode: host`, so no `ports:` mapping is required:
 
 - `2222` — `raymontool` web UI and API.
 - `2223` (`127.0.0.1:2223` only) — `raymontool-collector` loopback API.
+- `2224` — TLS listener for `raymontool-agent` on other machines.
 
 Both images ship with a built-in Docker `HEALTHCHECK` (`-healthcheck`), so no
 `curl` or `wget` is required inside the containers. Note that the collector's

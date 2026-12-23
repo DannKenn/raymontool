@@ -1,9 +1,9 @@
 package httpserver
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -68,11 +68,76 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	data.Title = "settings"
 	data.Saved = r.URL.Query().Get("saved") == "1"
-	data.WebhookTested = r.URL.Query().Get("webhook_tested") == "1"
-	data.WebhookError = r.URL.Query().Get("webhook_error")
 	data.PwError = r.URL.Query().Get("pwerror")
 	data.PwSaved = r.URL.Query().Get("pwsaved") == "1"
 	s.render(w, r, "settings", data)
+}
+
+// Values offered by the two retention selects; 0 means unlimited.
+var (
+	logRetentionOptions      = []string{"0", "1", "7", "15", "30"}
+	readingsRetentionOptions = []string{"0", "30", "90", "365"}
+)
+
+// overlayForm replaces the stored values in v with the ones the visitor submitted.
+//
+// note: only values that parse (and, for selects, are offered) are taken; anything else keeps the stored one.
+// why: a rejected save or a webhook test re-renders the form and must not discard what was typed.
+func overlayForm(v *settingsView, r *http.Request) {
+	if s := r.FormValue("smartctl_device"); contains(deviceOptions, s) {
+		v.Device = s
+	}
+	if s := r.FormValue("smartctl_nocheck"); contains(nocheckOptions, s) {
+		v.Nocheck = s
+	}
+	for name, dst := range map[string]*int64{
+		"temp_hdd_yellow":          &v.Thresholds.HDDYellow,
+		"temp_hdd_red":             &v.Thresholds.HDDRed,
+		"temp_nvme_yellow":         &v.Thresholds.NvmeYellow,
+		"temp_nvme_red":            &v.Thresholds.NvmeRed,
+		"backup_retention_daily":   &v.BackupRetention.Daily,
+		"backup_retention_weekly":  &v.BackupRetention.Weekly,
+		"backup_retention_monthly": &v.BackupRetention.Monthly,
+		"json_retention_days":      &v.JSONRetentionDays,
+	} {
+		if n, err := strconv.ParseInt(r.FormValue(name), 10, 64); err == nil {
+			*dst = n
+		}
+	}
+	// note: retention selects share the save handler's option lists.
+	// why: an unoffered value would leave no option selected and the browser would show the first one.
+	for name, sel := range map[string]struct {
+		options []string
+		dst     *int64
+	}{
+		"log_retention_days":      {logRetentionOptions, &v.LogRetentionDays},
+		"readings_retention_days": {readingsRetentionOptions, &v.ReadingsRetentionDays},
+	} {
+		if s := r.FormValue(name); contains(sel.options, s) {
+			*sel.dst, _ = strconv.ParseInt(s, 10, 64)
+		}
+	}
+	if r.PostForm.Has("alert_webhook_url") {
+		v.AlertWebhookURL = strings.TrimSpace(r.FormValue("alert_webhook_url"))
+	}
+}
+
+// renderSubmitted re-renders the settings form with the submitted values.
+//
+// note: the request is cloned as GET /settings for the page chrome.
+// why: the theme and nav links must not point at the POST-only path.
+func (s *Server) renderSubmitted(w http.ResponseWriter, r *http.Request, status int, saveError, webhookError string, tested bool) {
+	data, err := s.loadSettingsViewData()
+	if err != nil {
+		s.db.Logger().Error("httpserver: load settings", "err", err)
+		lib.Fail(w, r, err, http.StatusInternalServerError)
+		return
+	}
+	overlayForm(data, r)
+	data.Title, data.SaveError, data.WebhookError, data.WebhookTested = "settings", saveError, webhookError, tested
+	page := r.Clone(r.Context())
+	page.URL.Path, page.URL.RawQuery = "/settings", ""
+	s.renderStatus(w, page, "settings", status, data)
 }
 
 // backupRetention bundles the three backup.sh retention counts for the
@@ -97,15 +162,16 @@ func (s *Server) getBackupRetention() (backupRetention, error) {
 }
 
 func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
+	reject := func(msg string) { s.renderSubmitted(w, r, http.StatusBadRequest, msg, "", false) }
 	device := r.FormValue("smartctl_device")
 	nocheck := r.FormValue("smartctl_nocheck")
 
 	if !contains(deviceOptions, device) {
-		http.Error(w, "invalid smartctl_device", http.StatusBadRequest)
+		reject("invalid smartctl_device")
 		return
 	}
 	if !contains(nocheckOptions, nocheck) {
-		http.Error(w, "invalid smartctl_nocheck", http.StatusBadRequest)
+		reject("invalid smartctl_nocheck")
 		return
 	}
 
@@ -118,11 +184,11 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 	nvmeYellow, err3 := parseBoundedInt(r.FormValue("temp_nvme_yellow"), maxTempC)
 	nvmeRed, err4 := parseBoundedInt(r.FormValue("temp_nvme_red"), maxTempC)
 	if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
-		http.Error(w, fmt.Sprintf("temperature thresholds must be whole numbers from 1 to %d", maxTempC), http.StatusBadRequest)
+		reject(fmt.Sprintf("temperature thresholds must be whole numbers from 1 to %d", maxTempC))
 		return
 	}
 	if hddYellow >= hddRed || nvmeYellow >= nvmeRed {
-		http.Error(w, "yellow threshold must be lower than red threshold", http.StatusBadRequest)
+		reject("yellow threshold must be lower than red threshold")
 		return
 	}
 
@@ -131,7 +197,7 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 	backupMonthly, err7 := parseBoundedInt(r.FormValue("backup_retention_monthly"), maxRetentionCount)
 	jsonRetention, err8 := parseBoundedInt(r.FormValue("json_retention_days"), maxRawJSONRetentionDays)
 	if err5 != nil || err6 != nil || err7 != nil || err8 != nil {
-		http.Error(w, fmt.Sprintf("retention values must be whole numbers from 1 to %d", maxRetentionCount), http.StatusBadRequest)
+		reject(fmt.Sprintf("retention values must be whole numbers from 1 to %d", maxRetentionCount))
 		return
 	}
 
@@ -140,8 +206,8 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 	// integer" like the other retention fields, since 0 has a special
 	// meaning here (unlimited) instead of being invalid.
 	logRetentionStr := r.FormValue("log_retention_days")
-	if !contains([]string{"0", "1", "7", "15", "30"}, logRetentionStr) {
-		http.Error(w, "invalid log_retention_days", http.StatusBadRequest)
+	if !contains(logRetentionOptions, logRetentionStr) {
+		reject("invalid log_retention_days")
 		return
 	}
 	logRetention, _ := strconv.ParseInt(logRetentionStr, 10, 64)
@@ -152,8 +218,8 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 	// wanting "keep readings a year, prune logs after 30 days" is exactly
 	// the two-different-windows case SettingReadingsRetentionDays exists for.
 	readingsRetentionStr := r.FormValue("readings_retention_days")
-	if !contains([]string{"0", "30", "90", "365"}, readingsRetentionStr) {
-		http.Error(w, "invalid readings_retention_days", http.StatusBadRequest)
+	if !contains(readingsRetentionOptions, readingsRetentionStr) {
+		reject("invalid readings_retention_days")
 		return
 	}
 	readingsRetention, _ := strconv.ParseInt(readingsRetentionStr, 10, 64)
@@ -162,12 +228,12 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 	// comment) — only validated as a URL when non-empty.
 	alertWebhookURL := strings.TrimSpace(r.FormValue("alert_webhook_url"))
 	if len(alertWebhookURL) > maxWebhookURLLen {
-		http.Error(w, fmt.Sprintf("alert webhook URL must be at most %d characters", maxWebhookURLLen), http.StatusBadRequest)
+		reject(fmt.Sprintf("alert webhook URL must be at most %d characters", maxWebhookURLLen))
 		return
 	}
 	if alertWebhookURL != "" {
 		if err := smartalert.ValidateURL(alertWebhookURL); err != nil {
-			http.Error(w, "alert webhook URL must be a valid public-facing http(s) URL (loopback, link-local and metadata addresses are refused)", http.StatusBadRequest)
+			reject("alert webhook URL must be a valid public-facing http(s) URL (loopback, link-local and metadata addresses are refused)")
 			return
 		}
 	}
@@ -206,19 +272,19 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rawURL := strings.TrimSpace(r.FormValue("alert_webhook_url"))
+	var err error
 	if rawURL == "" {
-		http.Redirect(w, r, "/settings?webhook_error="+url.QueryEscape("enter a webhook URL first"), http.StatusSeeOther)
+		err = errors.New("enter a webhook URL first")
+	} else if err = smartalert.ValidateURL(rawURL); err == nil {
+		err = smartalert.SendTest(r.Context(), rawURL)
+	}
+	if err != nil {
+		// note: smartalert's errors never carry the URL, whose path is the token.
+		s.db.Logger().Warn("httpserver: webhook test failed", "err", err)
+		s.renderSubmitted(w, r, http.StatusOK, "", err.Error(), false)
 		return
 	}
-	if err := smartalert.ValidateURL(rawURL); err != nil {
-		http.Redirect(w, r, "/settings?webhook_error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
-		return
-	}
-	if err := smartalert.Send(r.Context(), rawURL, "raymontool-test", "Webhook test notification"); err != nil {
-		http.Redirect(w, r, "/settings?webhook_error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
-		return
-	}
-	http.Redirect(w, r, "/settings?webhook_tested=1", http.StatusSeeOther)
+	s.renderSubmitted(w, r, http.StatusOK, "", "", true)
 }
 
 // Upper bounds for the free-form numeric settings.

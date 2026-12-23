@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -154,6 +155,12 @@ func (s *Server) handleAPIActionDone(w http.ResponseWriter, r *http.Request) {
 	// with trailing junk after a valid object) is discarded whole, so a
 	// partially decoded Result is never recorded.
 	if err := decodeStrict(r.Body, &body); err != nil {
+		// note: io.EOF is an empty body, which is normal. The body is not logged.
+		// why: anything else (too large, not JSON) loses the output for good,
+		// as the action is marked executed below.
+		if !errors.Is(err, io.EOF) {
+			s.db.Logger().Warn("httpserver: action result discarded", "id", actionID, "err", err)
+		}
 		body = actionDoneBody{}
 	}
 	if err := s.db.MarkActionExecuted(actionID, time.Now().Unix(), body.Result); err != nil {

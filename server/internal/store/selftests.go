@@ -145,6 +145,9 @@ type ActiveSelfTest struct {
 // smartctl's "Can't start self-test without aborting current test" error,
 // which is confusing without already knowing there's one running. nil
 // means no test is currently running.
+//
+// note: a status starting with "no " is idle even though it contains "in progress".
+// why: an idle NVMe drive reports "No self-test in progress".
 func (db *DB) GetActiveSelfTest(diskRowID int64) (*ActiveSelfTest, error) {
 	var status sql.NullString
 	var remaining sql.NullInt64
@@ -157,7 +160,8 @@ func (db *DB) GetActiveSelfTest(diskRowID int64) (*ActiveSelfTest, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !status.Valid || !strings.Contains(strings.ToLower(status.String), "in progress") {
+	lower := strings.ToLower(status.String)
+	if !status.Valid || !strings.Contains(lower, "in progress") || strings.HasPrefix(lower, "no ") {
 		return nil, nil
 	}
 	return &ActiveSelfTest{Status: status.String, RemainingPercent: int(remaining.Int64)}, nil
@@ -177,17 +181,22 @@ func (db *DB) SetLiveSelfTestStatus(diskRowID int64, status string, remainingPer
 
 // updateLiveSelfTestStatusTx is SetLiveSelfTestStatus's transaction-scoped
 // twin, called from InsertReading's own tx during a full ingest pass — a
-// full smartctl -x report carries ata_smart_data too, so a full pass keeps
-// the live status current even between the collector's lightweight polls.
-// A no-op if the report has no ata_smart_data.self_test section at all
-// (NVMe/SCSI, or an ATA drive that doesn't support self-tests).
-func updateLiveSelfTestStatusTx(tx *sql.Tx, diskRowID int64, report *smart.Report) error {
-	if report.AtaSmartData == nil || report.AtaSmartData.SelfTest == nil {
+// full smartctl -x report carries the live status too (see
+// smart.Report.LiveSelfTest), so a full pass keeps it current even between
+// the collector's lightweight polls. A no-op if the report has none (SCSI,
+// or a drive that doesn't support self-tests).
+//
+// note: only the disk's newest reading sets the status.
+// why: an old reading that arrives late (an agent's backlog) would bring a
+// long finished test back to "running".
+func updateLiveSelfTestStatusTx(tx *sql.Tx, diskRowID, collectedAt int64, report *smart.Report) error {
+	status, remaining, ok := report.LiveSelfTest()
+	if !ok {
 		return nil
 	}
-	st := report.AtaSmartData.SelfTest.Status
 	_, err := tx.ExecContext(context.Background(), `
-		UPDATE disks SET live_selftest_status = ?, live_selftest_remaining_percent = ? WHERE id = ?
-	`, st.String, st.RemainingPercent, diskRowID)
+		UPDATE disks SET live_selftest_status = ?, live_selftest_remaining_percent = ?
+		WHERE id = ? AND NOT EXISTS (SELECT 1 FROM readings WHERE disk_id = ? AND collected_at > ?)
+	`, status, remaining, diskRowID, diskRowID, collectedAt)
 	return err
 }

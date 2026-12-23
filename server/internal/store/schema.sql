@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS disks (
 	-- disk. Set by ClearDiskReadings so the history-page "clear" is not undone
 	-- by the next scan re-reading the retained raw JSON files.
 	readings_cleared_before INTEGER NOT NULL DEFAULT 0,
+	-- Temperature level of the newest reading that had a temperature, and that
+	-- reading's time. Kept here, not derived from temp_events, so pruning or
+	-- clearing the log never makes a steady temperature look like a crossing.
+	temp_level    TEXT NOT NULL DEFAULT '',
+	temp_level_at INTEGER NOT NULL DEFAULT 0,
 	first_seen    INTEGER NOT NULL, -- unix timestamp
 	last_seen     INTEGER NOT NULL
 );
@@ -62,7 +67,7 @@ CREATE TABLE IF NOT EXISTS readings (
 	id            INTEGER PRIMARY KEY,
 	disk_id       INTEGER NOT NULL REFERENCES disks(id) ON DELETE CASCADE,
 	collected_at  INTEGER NOT NULL, -- unix timestamp, matches source json filename
-	smart_passed  INTEGER NOT NULL, -- 0/1, overall SMART health from this snapshot
+	smart_passed  INTEGER NOT NULL, -- overall SMART health from this snapshot: 0 failed, 1 passed, 2 unknown
 	raw_json_path TEXT,             -- path to source file, for re-parse/debug
 	UNIQUE (disk_id, collected_at)
 );
@@ -102,7 +107,7 @@ CREATE TABLE IF NOT EXISTS weekly_summary (
 	avg_value    REAL,
 	max_value    INTEGER,
 	last_value   INTEGER,
-	worst_health INTEGER, -- 0/1, worst smart_passed seen in the week (health rows only)
+	worst_health INTEGER, -- lowest smart_passed seen in the week: 0 failed, 1 passed, 2 no verdict all week
 	UNIQUE (disk_id, attr_id, week_start)
 );
 
@@ -202,6 +207,18 @@ CREATE INDEX IF NOT EXISTS idx_pending_actions_disk ON pending_actions (disk_id,
 CREATE TABLE IF NOT EXISTS settings (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
+);
+
+-- Remote machines reporting through raymontool-agent. Their disks live in the
+-- disks table under the disk_id prefix "s<id>-"; AUTOINCREMENT keeps a removed
+-- system's id (and so its prefix) from being handed out again.
+CREATE TABLE IF NOT EXISTS systems (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	name       TEXT NOT NULL,
+	token_hash TEXT NOT NULL UNIQUE, -- SHA-256 of the agent token; the token itself is never stored
+	created_at INTEGER NOT NULL,
+	last_seen  INTEGER NOT NULL DEFAULT 0,
+	report     TEXT NOT NULL DEFAULT '' -- newest host metrics (JSON)
 );
 
 -- Browser login sessions. One row per active session — token is the

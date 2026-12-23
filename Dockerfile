@@ -48,7 +48,7 @@ COPY --from=build --chown=65532:65532 /out/data /data
 # user). Change the gid here and there together.
 USER 65532:65532
 
-EXPOSE 2222
+EXPOSE 2222 2224
 VOLUME ["/data"]
 
 # exec form, no shell — scratch has none. The binary checks itself via

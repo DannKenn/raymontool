@@ -38,6 +38,11 @@ var logger = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{AddSou
 // SetLogger replaces the logger Require's rejection line logs through.
 func SetLogger(l *slog.Logger) { logger = l }
 
+// logged keeps a lasting re-read failure to one line.
+//
+// why: every rejected request may trigger a re-read.
+var logged lib.LogGate
+
 // FileName is the name of the auto-generated token file inside the shared
 // data directory (<dataDir>/.collector-token).
 //
@@ -91,7 +96,8 @@ var refreshMu sync.Mutex
 // reports whether it ran.
 //
 // note: a failed or empty read keeps the previously cached token (readFile
-// only replaces the cache with a non-empty value).
+// only replaces the cache with a non-empty value) and is logged once until a
+// read succeeds again.
 // why: the collector regenerates the file (atomic rename) at its own
 // restart; the server must follow without a restart of its own, but a
 // transient read error must never downgrade to an empty/unknown secret.
@@ -110,7 +116,10 @@ func refresh() bool {
 	}
 	state.lastCheck = t
 	state.mu.Unlock()
-	_ = readFile() // error intentionally ignored: the cached token stays valid, see note above
+	// note: the error names the file, never its content.
+	if err := readFile(); logged.Failed("reread", err) {
+		logger.Warn("sharedauth: re-read token", "err", err)
+	}
 	return true
 }
 
@@ -165,7 +174,7 @@ func readFile() error {
 	}
 	v := strings.TrimSpace(string(raw))
 	if v == "" {
-		return errors.New("token file is empty")
+		return errEmptyToken
 	}
 	state.mu.Lock()
 	state.cached = v
@@ -173,7 +182,10 @@ func readFile() error {
 	return nil
 }
 
-var errNoSource = errors.New("no shared token: set RMT_COLLECTOR_TOKEN or call SetTokenFile")
+var (
+	errNoSource   = errors.New("no shared token: set RMT_COLLECTOR_TOKEN or call SetTokenFile")
+	errEmptyToken = errors.New("token file is empty")
+)
 
 // Seams for Ensure's generation step; each defaults to the real call.
 //
@@ -207,7 +219,8 @@ var ensureMu sync.Mutex
 // startup. With $RMT_COLLECTOR_TOKEN set it does nothing. Otherwise it reuses
 // the token file, or generates a fresh random secret and writes it
 // atomically (temp file + rename, mode 0600; the caller then widens the
-// group access, see cmd/collector/access.go).
+// group access, see cmd/collector/access.go). Only a missing or blank file is
+// written; a file that cannot be read is an error.
 //
 // note: only the collector generates; the server only reads.
 // why: the collector is the writer of the shared directory (the server's
@@ -220,9 +233,16 @@ func Ensure() error {
 	ensureMu.Lock()
 	defer ensureMu.Unlock()
 	// Re-checked under the lock: a concurrent Ensure may just have created it.
-	if err := readFile(); err == nil {
+	err := readFile()
+	if err == nil {
 		return nil
-	} else if errors.Is(err, errNoSource) {
+	}
+	if errors.Is(err, errEmptyToken) {
+		// note: a blank file authenticates nobody, so nothing is lost.
+		logger.Warn("sharedauth: replacing blank token file", "path", FilePath())
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		// why: the file may hold the secret the server uses; replacing it on a
+		// permission or I/O error would hide the fault.
 		return err
 	}
 
@@ -265,6 +285,7 @@ func Ensure() error {
 	if err := root.Rename(tmp, name); err != nil {
 		return fmt.Errorf("install token file: %w", err)
 	}
+	logger.Info("sharedauth: new token file written", "path", path)
 	return readFile()
 }
 

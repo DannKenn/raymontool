@@ -91,6 +91,13 @@ type statusRecorder struct {
 	status int
 }
 
+// Unwrap lets http.ResponseController reach the connection.
+//
+// why: without it SetWriteDeadline reports "not supported", so handlers slower
+// than the server's WriteTimeout (refresh now, backup run and download) lost
+// their response.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 func (r *statusRecorder) WriteHeader(status int) {
 	r.status = status
 	r.ResponseWriter.WriteHeader(status)
@@ -395,6 +402,9 @@ func WithSession(db *store.DB, next http.Handler) http.Handler {
 		// collector out.
 		// /favicon.svg: referenced by /login and /setup themselves, which
 		// must render before any session exists.
+		// pwaAssets (manifest, home-screen icons): phones fetch them without
+		// the session cookie; a redirect to /login breaks "Add to Home
+		// Screen". Exact-match lookup, static public files only.
 		// /prefs/theme: the color-mode control is in every page's footer,
 		// login and setup included; it only sets a preference cookie (and is
 		// same-origin checked), so it needs no session.
@@ -404,8 +414,11 @@ func WithSession(db *store.DB, next http.Handler) http.Handler {
 		// why: a bare HasSuffix("/selftest-progress") also exempted browser
 		// pages such as GET /disks/selftest-progress, where {id} is
 		// attacker-influenced path text, from the login requirement.
-		if r.URL.Path == "/healthz" ||
+		if _, public := pwaAssets[r.URL.Path]; public ||
+			r.URL.Path == "/healthz" ||
 			r.URL.Path == "/api/config" ||
+			// note: the agent listener's public certificate; agents have no session.
+			r.URL.Path == "/agent/ca.crt" ||
 			r.URL.Path == "/favicon.svg" ||
 			r.URL.Path == "/prefs/theme" ||
 			strings.HasPrefix(r.URL.Path, "/api/actions/") ||
@@ -472,6 +485,18 @@ func WithSession(db *store.DB, next http.Handler) http.Handler {
 	})
 }
 
+const (
+	cspHead = "default-src 'self'; script-src "
+	cspTail = "; style-src 'self' 'unsafe-inline'; img-src 'self'; object-src 'none'; " +
+		"base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	// csp allows no script at all.
+	csp = cspHead + "'none'" + cspTail
+	// cspCopyScript is only for the add-system dialog, which loads /copy.js.
+	// why: writing to the clipboard is impossible without script; inline
+	// script and other origins stay blocked.
+	cspCopyScript = cspHead + "'self'" + cspTail
+)
+
 // WithSecurityHeaders sets a CSP that matches this app's actual output —
 // no JS anywhere in the templates, so script-src is fully locked down;
 // style-src needs 'unsafe-inline' for the inline <style> block in
@@ -483,8 +508,6 @@ func WithSession(db *store.DB, next http.Handler) http.Handler {
 // why: pages and backup downloads carry SMART inventory and database copies
 // behind a login; browser/proxy caches must not keep them after logout.
 func WithSecurityHeaders(next http.Handler) http.Handler {
-	const csp = "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; " +
-		"img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Frame-Options", "DENY")

@@ -42,12 +42,10 @@ func insertSCTTempReading(tx *sql.Tx, diskRowID, readingID int64, report *smart.
 		if t < minPlausibleSCTTempC || t > maxPlausibleSCTTempC {
 			continue
 		}
-		if n == 0 || t < minC {
-			minC = t
+		if n == 0 {
+			minC, maxC = t, t
 		}
-		if n == 0 || t > maxC {
-			maxC = t
-		}
+		minC, maxC = min(minC, t), max(maxC, t)
 		sumC += t
 		n++
 	}

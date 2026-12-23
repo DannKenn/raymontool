@@ -15,11 +15,14 @@ type DiskSummary struct {
 	CapacityBytes     int64
 	LastSeen          int64
 	LatestSmartPassed bool
-	HasReading        bool
-	LatestTempCelsius *int64
-	Thresholds        TempThresholds // resolved settings-or-default, populated by ListDisks/GetDisk
-	RotationRate      int            // 0 = SSD/non-rotational, >0 = RPM (HDD) — written on every ingest, was never read back until now
-	FormFactor        string         // e.g. "3.5 inches" — same as above
+	// LatestSmartUnknown: the latest reading carried no verdict;
+	// LatestSmartPassed is then false.
+	LatestSmartUnknown bool
+	HasReading         bool
+	LatestTempCelsius  *int64
+	Thresholds         TempThresholds // resolved settings-or-default, populated by ListDisks/GetDisk
+	RotationRate       int            // 0 = SSD/non-rotational, >0 = RPM (HDD) — written on every ingest, was never read back until now
+	FormFactor         string         // e.g. "3.5 inches" — same as above
 	// smartctl's own diagnostic message from the most recent reading (see
 	// DiskMeta's doc comment) — only populated by GetDisk, not ListDisks,
 	// since this is disk-detail-page-only content.
@@ -97,6 +100,23 @@ func (d DiskSummary) DiskSpacePercent() float64 {
 // speed for, so this is a best-effort label, not a hard guarantee.
 func (d DiskSummary) IsSSD() bool { return d.RotationRate == 0 }
 
+// SmartFailed reports whether the latest reading says the drive is failing; no
+// reading and an unknown verdict are not failures.
+func (d DiskSummary) SmartFailed() bool {
+	return d.HasReading && !d.LatestSmartPassed && !d.LatestSmartUnknown
+}
+
+// setSmartVerdict fills the health fields from a readings.smart_passed value;
+// an invalid (NULL) one means the disk has no reading.
+func (d *DiskSummary) setSmartVerdict(passed sql.NullInt64) {
+	if !passed.Valid {
+		return
+	}
+	d.HasReading = true
+	d.LatestSmartUnknown = passed.Int64 == healthUnknown
+	d.LatestSmartPassed = passed.Int64 != 0 && !d.LatestSmartUnknown
+}
+
 // TempClass returns the CSS class ("temp-normal"/"temp-yellow"/"temp-red")
 // for this disk's latest temperature, or "" if no reading yet.
 func (d DiskSummary) TempClass() string {
@@ -128,7 +148,7 @@ func (d DiskSummary) LEDClass() string {
 	if !d.HasReading {
 		return "led-off"
 	}
-	if !d.LatestSmartPassed {
+	if d.SmartFailed() {
 		return "led-red"
 	}
 	if d.IsStale() {
@@ -141,6 +161,11 @@ func (d DiskSummary) LEDClass() string {
 		case "yellow":
 			return "led-yellow"
 		}
+	}
+	// note: last, so a hot or stale disk still shows that.
+	// why: without a verdict the lamp must not claim "healthy".
+	if d.LatestSmartUnknown {
+		return "led-off"
 	}
 	return ""
 }
@@ -177,10 +202,7 @@ func (db *DB) ListDisks() ([]DiskSummary, error) {
 		if err := rows.Scan(&d.ID, &d.DiskID, &d.Model, &d.Serial, &d.Protocol, &d.CapacityBytes, &d.LastSeen, &d.RotationRate, &d.FormFactor, &passed, &d.LatestTempCelsius); err != nil {
 			return nil, err
 		}
-		if passed.Valid {
-			d.HasReading = true
-			d.LatestSmartPassed = passed.Int64 != 0
-		}
+		d.setSmartVerdict(passed)
 		disks = append(disks, d)
 	}
 	if err := rows.Err(); err != nil {
@@ -238,10 +260,7 @@ func (db *DB) GetDisk(diskID string) (*DiskSummary, error) {
 	}
 	d.SecurityFrozen = bool(securityFrozen)
 	d.DailySelfTestEnabled = bool(dailySelfTest)
-	if passed.Valid {
-		d.HasReading = true
-		d.LatestSmartPassed = passed.Int64 != 0
-	}
+	d.setSmartVerdict(passed)
 	if d.Thresholds, err = db.GetTempThresholds(); err != nil {
 		return nil, err
 	}
